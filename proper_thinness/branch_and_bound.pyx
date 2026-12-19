@@ -24,6 +24,7 @@ cdef int _SEEN_STATES = Optimization.SEEN_STATES
 cdef int _GREEDY_EXISTING_PART = Optimization.GREEDY_EXISTING_PART
 cdef int _GREEDY_NEW_PART = Optimization.GREEDY_NEW_PART
 cdef int _PART_DOMINANCE = Optimization.PART_DOMINANCE
+cdef int _NEW_PART_ONLY_IF_NEEDED = Optimization.NEW_PART_ONLY_IF_NEEDED
 
 
 def calculate_proper_thinness(
@@ -46,12 +47,17 @@ def calculate_proper_thinness(
         statistics['nodes'] = 0
         statistics['thinness_nodes'] = 0
     if optimizations & Optimization.COMPONENTS:
-        components = [graph.subgraph(component, immutable=False) for component in graph.connected_components(sort=False)]
+        # Largest first, as they are the most likely to have the largest proper thinness.
+        components = [
+            graph.subgraph(component, immutable=False)
+            for component in sorted(graph.connected_components(sort=False), key=len, reverse=True)
+        ]
     else:
         components = [graph.copy(immutable=False)]
     relabellings = [component.relabel(return_map=True) for component in components]
-    solutions = [
-        calculate_proper_thinness_of_connected_graph(
+    solutions = []
+    for component in components:
+        solution = calculate_proper_thinness_of_connected_graph(
             component,
             lower_bound,
             upper_bound,
@@ -60,8 +66,11 @@ def calculate_proper_thinness(
             max_seen_entries,
             optimizations,
             statistics,
-        ) for component in components
-    ]
+        )
+        solutions.append(solution)
+        # The proper thinness of the graph is the maximum over its components, so
+        # the remaining components don't need to beat this one.
+        lower_bound = max(lower_bound, solution.thinness if certificate else solution)
 
     if certificate:
         return _join_solutions(solutions, relabellings)
@@ -123,7 +132,11 @@ def calculate_proper_thinness_of_connected_graph(
     extra_orders = []
     if optimizations & Optimization.THINNESS_LOWER_BOUND:
         thinness_statistics = {}
-        thinness_solution = calculate_thinness(graph, certificate=True, statistics=thinness_statistics)
+        # Only a thinness above `lower_bound` raises it, so the thinness search can
+        # stop at a solution with at most `lower_bound` parts.
+        thinness_solution = calculate_thinness(
+            graph, lower_bound=lower_bound, certificate=True, statistics=thinness_statistics,
+        )
         if statistics is not None:
             statistics['thinness_nodes'] = statistics.get('thinness_nodes', 0) + thinness_statistics['nodes']
         lower_bound = max(lower_bound, thinness_solution.thinness)
@@ -218,6 +231,7 @@ cdef class _Context:
     cdef binary_matrix_t parts_for_vertices
     cdef binary_matrix_t forbidden_parts_for_vertices
     cdef binary_matrix_t vertices_forbidden_by_vertex
+    cdef binary_matrix_t vertices_not_added_by_level
     cdef binary_matrix_t* vertex_suffix_neighbors_by_level
     cdef binary_matrix_t* part_suffix_neighbors_by_level
     cdef binary_matrix_t* part_forbidden_vertices_by_level
@@ -263,6 +277,7 @@ cdef class _Context:
         binary_matrix_init(self.forbidden_parts_for_vertices, n, max_parts)
 
         binary_matrix_init(self.vertices_forbidden_by_vertex, n, n)
+        binary_matrix_init(self.vertices_not_added_by_level, n + 1, n)
 
         # Zeroed so that __dealloc__ can free them even if an init below fails.
         self.vertex_suffix_neighbors_by_level = <binary_matrix_t*>sig_calloc(n + 1, sizeof(binary_matrix_t))
@@ -307,6 +322,7 @@ cdef class _Context:
         binary_matrix_free(self.parts_for_vertices)
         binary_matrix_free(self.forbidden_parts_for_vertices)
         binary_matrix_free(self.vertices_forbidden_by_vertex)
+        binary_matrix_free(self.vertices_not_added_by_level)
         if self.vertex_suffix_neighbors_by_level != NULL:
             for i in range(self.n + 1):
                 binary_matrix_free(self.vertex_suffix_neighbors_by_level[i])
@@ -440,7 +456,14 @@ cdef inline int _branch_adding_to_existing_part(
     int lower_bound,
     int upper_bound,
 ):
+    """The vertices that can't be added to any existing part are stored in `ctx.vertices_not_added_by_level`.
+
+    They are complete only if the search doesn't stop early, which is the only
+    case in which they are used.
+    """
     cdef int level = _get_level(suffix_vertices)
+    cdef bitset_s* vertices_not_added = ctx.vertices_not_added_by_level.rows[level]
+    bitset_clear(vertices_not_added)
     cdef int best_solution_found = -1
     cdef bitset_s* parts_for_vertex
     cdef int part
@@ -456,6 +479,10 @@ cdef inline int _branch_adding_to_existing_part(
             parts_used,
             suffix_vertices,
         )
+        # PART_DOMINANCE always keeps one of the parts, so this is the same with
+        # or without it.
+        if bitset_isempty(parts_for_vertex):
+            bitset_add(vertices_not_added, vertex)
         part = bitset_next(parts_for_vertex, 0)
         while part != -1:
             current_solution = _branch_with_vertex_on_part(
@@ -585,12 +612,19 @@ cdef inline int _branch_adding_to_new_part(
     int lower_bound,
     int upper_bound,
 ):
+    """Branch on the vertex that starts the new part.
+
+    With NEW_PART_ONLY_IF_NEEDED, only the vertices that can't be added to any
+    existing part start it, as stored by `_branch_adding_to_existing_part`.
+    """
     cdef int level = _get_level(suffix_vertices)
     cdef int best_solution_found = -1
     cdef int part = parts_used - 1
     cdef bitset_s* vertices
     if level == 0:
         vertices = &ctx.canonical_vertices[0]
+    elif ctx.optimizations & _NEW_PART_ONLY_IF_NEEDED:
+        vertices = ctx.vertices_not_added_by_level.rows[level]
     else:
         vertices = &suffix_vertices[0]
     cdef int vertex = bitset_next(vertices, 0)

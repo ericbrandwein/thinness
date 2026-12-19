@@ -20,6 +20,7 @@ cdef int _SEEN_STATES = Optimization.SEEN_STATES
 cdef int _GREEDY_EXISTING_PART = Optimization.GREEDY_EXISTING_PART
 cdef int _GREEDY_NEW_PART = Optimization.GREEDY_NEW_PART
 cdef int _PART_DOMINANCE = Optimization.PART_DOMINANCE
+cdef int _NEW_PART_ONLY_IF_NEEDED = Optimization.NEW_PART_ONLY_IF_NEEDED
 
 
 cdef extern from *:
@@ -256,6 +257,7 @@ cdef int _branch_and_bound(
             return -1
 
     cdef int best_solution_found = -1
+    cdef uint64_t vertices_not_added = 0
     if _update_best_solution(
         _branch_adding_to_existing_part(
             ctx,
@@ -265,6 +267,7 @@ cdef int _branch_and_bound(
             parts_used,
             lower_bound,
             upper_bound,
+            &vertices_not_added,
         ),
         lower_bound,
         &best_solution_found,
@@ -300,6 +303,7 @@ cdef int _branch_and_bound(
             new_part_solution = _branch_adding_to_new_part(
                 ctx,
                 suffix_vertices,
+                vertices_not_added,
                 level,
                 parts_used,
                 lower_bound,
@@ -346,7 +350,13 @@ cdef inline int _branch_adding_to_existing_part(
     int parts_used,
     int lower_bound,
     int upper_bound,
+    uint64_t* vertices_not_added,
 ) noexcept:
+    """The vertices that can't be added to any existing part are stored in `vertices_not_added`.
+
+    They are complete only if the search doesn't stop early, which is the only
+    case in which they are used.
+    """
     cdef int best_solution_found = -1
     cdef uint64_t other_vertices
     cdef uint64_t parts_for_vertex
@@ -362,6 +372,10 @@ cdef inline int _branch_adding_to_existing_part(
             parts_used,
             other_vertices,
         )
+        # PART_DOMINANCE always keeps one of the parts, so this is the same with
+        # or without it.
+        if parts_for_vertex == 0:
+            vertices_not_added[0] |= _bit(vertex)
         part = _next(parts_for_vertex, 0)
         while part != -1:
             if _update_best_solution(
@@ -474,14 +488,26 @@ cdef inline bint _is_part_dominated(
 cdef inline int _branch_adding_to_new_part(
     _Context ctx,
     uint64_t suffix_vertices,
+    uint64_t vertices_not_added,
     int level,
     int parts_used,
     int lower_bound,
     int upper_bound,
 ) noexcept:
+    """Branch on the vertex that starts the new part.
+
+    With NEW_PART_ONLY_IF_NEEDED, only the vertices in `vertices_not_added`,
+    which can't be added to any existing part, start it.
+    """
     cdef int best_solution_found = -1
     cdef int part = parts_used - 1
-    cdef uint64_t candidates = ctx.canonical_vertices if level == 0 else suffix_vertices
+    cdef uint64_t candidates
+    if level == 0:
+        candidates = ctx.canonical_vertices
+    elif ctx.optimizations & _NEW_PART_ONLY_IF_NEEDED:
+        candidates = vertices_not_added
+    else:
+        candidates = suffix_vertices
     cdef int vertex = _next(candidates, 0)
     while vertex != -1:
         if _update_best_solution(

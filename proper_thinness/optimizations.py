@@ -9,7 +9,8 @@ import operator
 
 
 class Optimization(enum.IntFlag):
-    # Each connected component is searched on its own.
+    # Each connected component is searched on its own, and the largest proper
+    # thinness found so far is a lower bound for the rest.
     COMPONENTS = 1 << 0
     # The thinness is a lower bound.
     THINNESS_LOWER_BOUND = 1 << 1
@@ -27,6 +28,8 @@ class Optimization(enum.IntFlag):
     # Of the parts a vertex can be added to that dominate each other, it is only
     # added to one, see `_is_part_dominated` in the branch and bound.
     PART_DOMINANCE = 1 << 7
+    # A vertex that can be added to an existing part doesn't start a new one.
+    NEW_PART_ONLY_IF_NEEDED = 1 << 8
 
 
 ALL_OPTIMIZATIONS = functools.reduce(operator.or_, Optimization)
