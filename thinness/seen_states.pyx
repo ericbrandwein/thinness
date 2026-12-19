@@ -101,6 +101,27 @@ cdef class SeenStates:
         int parts_used,
     ) noexcept:
         """Same as `contains_or_add`, for sets of one word. `words` must be 1."""
+        self._set_key_words(suffix_vertices, part_sets, parts_used)
+        return self._contains_or_add_key()
+
+    cdef bint contains_words(
+        self,
+        uint64_t suffix_vertices,
+        uint64_t* part_sets,
+        int parts_used,
+    ) noexcept:
+        """Whether the state is in the set, without adding it. `words` must be 1."""
+        self._set_key_words(suffix_vertices, part_sets, parts_used)
+        cdef size_t key_words = self._used_key_words(self.key)
+        return self._find_slot(_hash_words(self.key, key_words), self.key, key_words)[0] != 0
+
+    cdef void _set_key_words(
+        self,
+        uint64_t suffix_vertices,
+        uint64_t* part_sets,
+        int parts_used,
+    ) noexcept:
+        """Writes the state into `key`, for sets of one word."""
         cdef int sets_per_part = self.sets_per_part
         cdef uint64_t* parts_key = self.key + 2
         cdef uint64_t* sets
@@ -124,8 +145,6 @@ cdef class SeenStates:
                 position -= 1
             for i in range(sets_per_part):
                 parts_key[position * sets_per_part + i] = sets[i]
-
-        return self._contains_or_add_key()
 
     cdef bint _contains_or_add_key(self) noexcept:
         cdef size_t key_words = self._used_key_words(self.key)

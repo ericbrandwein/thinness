@@ -109,7 +109,8 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
    states it, with the next vertex of each class in the state: the simpler state of the
    B&B seen states, (W, multiset of (S(C), F(C))), doesn't keep the min{3^n, 2^n n^k}
    bound. Add it to `experiments/comparison.py`.
-7. [ ] Port the thinness DP to Cython with 64-bit words, reusing the seen-state hash table
+7. [ ] (thinness done in `thinness/dynamic_programming_64.pyx`, used by
+   `experiments/comparison.py`; proper thinness to do) Port the thinness DP to Cython with 64-bit words, reusing the seen-state hash table
    of the B&B to store the states, and write the proper thinness DP the same way. Today
    the thinness DP is 82 lines of Python with sets and dicts, so its times would mostly
    measure the language. More than 64 vertices is not needed, as the DP runs out of
@@ -181,12 +182,39 @@ graphs solved.
   article as theory, and the experiment is worth reporting. E2 must be run again, as its
   ratios are relative to the default. On the Rome graphs it changes nothing: 5 thinness
   timeouts with n = 50 to 82 still time out without it.
-- The thinness DP also starts from the pathwidth bound (`_upper_bound` in
-  `thinness/dynamic_programming.py`): take this into account when porting it (task 7).
+- The Cython thinness DP doesn't use the pathwidth bound of the Python one. It explores
+  the types in increasing number of classes (a 0-1 BFS: appending to a class costs 0, a
+  new class costs 1), so the first complete type has the minimum number of classes, it
+  needs no upper bound, and it only visits types with at most thin(G) classes: the bound
+  of the theorem with k = thin(G). It keeps every expanded type in the B&B's seen-state
+  table, which is enough because a type is first expanded with the fewest classes
+  without suffix neighbors. Same values as the B&B on 1000 random graphs with up to 11
+  vertices; 10^4 times faster than the Python DP and 100 times fewer states (n = 18,
+  p = 0.5: 0.014 s against 156 s). The article should describe the DP this way.
+- Memory limit of 2 GiB per run (`--memory-limit` of `experiments/comparison.py`, status
+  `memory`). Without it, three DP runs in parallel filled the 16 GB of RAM and the swap
+  of the laptop in under a minute, and systemd-oomd killed VS Code. The DP is limited by
+  memory, not by time: it fills 0.5 GiB in about 0.6 s (random graphs with n = 18 to 24
+  at most densities, n = 40 at p = 0.1). Report its memory limit in the setup, and the
+  memory of each method if task 4 measures it.
 - Strong Greedy Placement (proper thinness `GREEDY_EXISTING_PART`) stays for now: without
   it, proper thinness is 13% to 24% faster on hypercubes and random graphs but solves no
   more graphs, and 3 more cographs time out. To decide after running the proper thinness
   Rome sample without it.
+
+## Experiments to run again
+No result so far is final: every experiment runs again on the final code, from fresh CSV
+files.
+- [ ] E2 (`experiments/optimizations.py`): the first run used the old thinness default,
+  with `VERTEX_SEPARATION_BOUND`. It is kept in
+  `experiments/optimizations-with-vertex-separation-default.csv` for the vertex separation
+  numbers only. Run it again into a fresh `experiments/optimizations.csv`:
+  `systemd-inhibit --what=sleep:idle pipenv run python -m experiments.optimizations`.
+- [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
+  OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
+  methods that didn't change since can stay.
+- [ ] The Rome time estimate above was measured with `VERTEX_SEPARATION_BOUND` in the
+  default; it only matters for planning, not for the article.
 
 ## Order of work
 1. Both DPs in Cython (code tasks 6 and 7).

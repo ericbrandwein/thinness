@@ -31,6 +31,18 @@ cdef class SeenStates:
         uint64_t* part_sets,
         int parts_used,
     ) noexcept
+    cdef bint contains_words(
+        self,
+        uint64_t suffix_vertices,
+        uint64_t* part_sets,
+        int parts_used,
+    ) noexcept
+    cdef void _set_key_words(
+        self,
+        uint64_t suffix_vertices,
+        uint64_t* part_sets,
+        int parts_used,
+    ) noexcept
     cdef bint _contains_or_add_key(self) noexcept
     cdef uint64_t* _find_slot(self, uint64_t hash, uint64_t* key, size_t key_words) noexcept
     cdef size_t _used_key_words(self, uint64_t* key) noexcept
