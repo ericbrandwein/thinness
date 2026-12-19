@@ -8,3 +8,4 @@ src/build/
 *.c
 *.png
 data/generated/
+data/rome/

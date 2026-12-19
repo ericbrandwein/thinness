@@ -1,0 +1,150 @@
+# Experimentation plan
+
+Plan for the experimentation section of the article, modelled on the experiments of
+Coudert, Mazauric and Nisse, *Experimental Evaluation of a Branch and Bound Algorithm
+for computing Pathwidth* (Inria RR-8470, 2014), referred to as RR below.
+
+## Methods
+
+| Method | Thinness | Proper thinness | Code |
+|---|---|---|---|
+| Branch and bound | ✓ | ✓ | `thinness/branch_and_bound.pyx`, `proper_thinness/branch_and_bound.pyx` |
+| Dynamic programming (`dp.tex`) | ✓ | to do | `thinness/dynamic_programming.py` (Python, to port to Cython) |
+| SMT formulation of Brito's thesis, our code | ✓ | ✓ | `thinness/z3.pyx` |
+| Bonomo–de Estrada: every order, each solved in polynomial time | ✓ | ✓ | `thinness/order_enumeration.pyx` |
+
+`thinness/z3.pyx` encodes the same formulation as chapter 7 of Brito's thesis (*Sobre la
+thinness en un grafo*, FCEN-UBA 2020): an integer class in [1, K] and an integer position in
+[1, n] per vertex, all positions different, one constraint per triple and order, and
+`minimize K`. Brito writes the edges as Boolean constants and all 6 implications per triple
+(12 for proper thinness). Ours only writes the triples where the implication can fail, which
+is the same formula once the constants are substituted. The only other difference is the
+range of K: Brito uses [1, n], we use [1, n - 1].
+
+Checked on Brito's instances (2026-12-19, Z3 5.5.0 against his Z3 4.8.7 on a 3.2 GHz Core
+i5): same values on every graph, and times within about 2x of his. Thinness of the 5x5
+grid in 37 s (his: 38 s), proper thinness of the 5x5 grid in 69 s (his: 67 s), T10 in
+3.5 s (his: 4.1 s), M4 in 2.9 s (his: 1.5 s). T12 and M5 take more than 120 s (his: 952 s
+and 2251 s). The B&B solves each of them in 0.04 s or less.
+
+Brito also ran the same instances with OptiMathSat, which was much faster than Z3 on the
+larger ones (6x6 grid: 244 s against 3648 s; M5: 620 s against 2251 s; T12: 184 s against
+952 s). To compare with the best SMT approach, add OptiMathSat (code task 9).
+
+RR compares against an exact B&B from Sage, a MILP and a dynamic programming algorithm.
+
+## Experiments
+
+### E0. Setup (RR §4.1)
+- Machine, passagemath version, single-threaded runs, time limit, seen-state parameters
+  (`max_prefix_length`, `max_seen_entries = 10^6`).
+- A table of variants as in RR's Table 1, naming each `Optimization` flag after its lemma
+  in the article.
+- Time limit: RR uses 10 minutes. To decide (see the open decisions below).
+
+### E1. Comparison with the other exact methods (RR §4.2)
+- Random G(n, p) with p in 0.1, ..., 0.9, and n growing until every method but the B&B
+  times out. RR used 1000 instances per n; 50 to 100 per (n, p) should be enough.
+- Plots as in RR: average time against density (log scale, one curve per method), box
+  plots at the largest n, and time against n for each density.
+- Thinness: B&B, DP, Z3, Bonomo–de Estrada. Proper thinness: B&B, DP, Z3, Bonomo–de Estrada.
+- For a fair comparison, both DPs are in Cython like the B&B (code tasks 6 and 7). Report
+  the states of the DPs and the nodes of the B&B next to the times, as they don't depend
+  on the implementation.
+- Script: `python -m experiments.comparison`.
+
+### E2. Contribution of each rule (RR's BAB / BAB-G / BAB-GP / BAB-GPP)
+- `python -m experiments.optimizations` already runs, for both problems and on 8 families,
+  the default rules, the default without each rule, the default with each non-default
+  rule, and no rules at all, with time and nodes. It has only been run with a 30 s limit:
+  run it again with the final time limit.
+- RR adds rules one at a time. Main text: cumulative variants, which show what each rule
+  adds on top of the previous ones (code task 8). Appendix: leave-one-out, which shows what
+  each rule is worth when all the others are on.
+- `NEW_PART_ONLY_IF_NEEDED` for proper thinness, first numbers (30 s limit): 1.05x faster
+  overall, 1.35x on crowns, and a 40-vertex tree in 152 s instead of 253 s.
+
+### E3. Benchmark datasets (RR §4.3 and appendix B)
+- Rome graphs (11,534 graphs, 10 to 110 vertices, http://graphdrawing.org/data/): fraction
+  solved, a table of solved and unsolved by n, scatter plots of time against n and against
+  m, colored by density.
+- Brito's instances (grids, T2n = complement of nK2, Mycielski M3 to M5), with his times
+  as a reference.
+- Sage named graphs and families with known thinness (complements of kK2, crowns, grids,
+  hypercubes, trees, cographs): per-instance tables with n, m, value and time. The known
+  values double as validation.
+- The whole Rome set with a 10-minute limit can take very long: see the estimate below.
+
+### E4. Memory and seen states (RR §4.4, Mycielski M6)
+- On a few hard instances, vary `max_prefix_length` and `max_seen_entries`: time, nodes,
+  stored states. Mycielski graphs are a natural choice too.
+
+### E5. Bounds and use as a heuristic (RR §4.5, VSPLIB)
+- Quality of the bounds: vertex separation as an upper bound for thinness, thinness as a
+  lower bound for proper thinness, the heuristic upper bound for proper thinness.
+- Best solution found within the time limit on graphs too large to solve exactly.
+
+### E6. Minimal graphs up to 11 vertices (our own)
+- Number of minimal graphs for each value of thinness and proper thinness, and the CPU
+  time (about 40 CPU minutes for n = 10, 79 CPU hours for n = 11).
+- Removing a vertex can lower the proper thinness by 2.
+
+### Validation (all experiments)
+- All methods give the same value on every instance they solve. Certificates are checked
+  with `verify_solution`.
+
+## Code to write
+
+1. [x] Comparison harness: `experiments/comparison.py`, one row per method and instance,
+   with a time limit, CSV output and resuming.
+2. [x] Bonomo–de Estrada over all orders: `thinness/order_enumeration.pyx`.
+3. [ ] Best solution found when the time limit stops the search (E5): today the alarm
+   loses it.
+4. [ ] Statistics: number of stored seen states (E4), peak memory.
+5. [ ] Datasets: Rome graphs done (`python -m experiments.datasets rome`). TreewidthLIB and
+   VSPLIB if we want direct overlap with RR.
+6. [ ] Proper thinness DP (`sec:dp-proper-thinness` in `dp.tex`, theorem
+   `fact:proper-thinness-dp-algorithm`), not implemented yet. Implement it as the theorem
+   states it, with the next vertex of each class in the state: the simpler state of the
+   B&B seen states, (W, multiset of (S(C), F(C))), doesn't keep the min{3^n, 2^n n^k}
+   bound. Add it to `experiments/comparison.py`.
+7. [ ] Port the thinness DP to Cython with 64-bit words, reusing the seen-state hash table
+   of the B&B to store the states, and write the proper thinness DP the same way. Today
+   the thinness DP is 82 lines of Python with sets and dicts, so its times would mostly
+   measure the language. More than 64 vertices is not needed, as the DP runs out of
+   memory long before.
+8. [ ] Cumulative variants in `experiments/optimizations.py`: add the rules one at a time,
+   in the order of the article, for both problems.
+9. [ ] OptiMathSat as another method in `experiments/comparison.py`: write the same model
+   as SMT-LIB 2 (Z3's `Optimize.sexpr()` gives it) and run the `optimathsat` binary on it.
+   Check its license for research use.
+
+## Article work the write-up depends on
+- [ ] Intro TODO in `main.tex`: the formulation is Brito's and the code is ours, so say
+  that we reimplemented the SMT formulation of his thesis with the Z3 Python API.
+- [x] Strong New Class Lemma.
+- [ ] Global correctness statement for the pruning rules, which the variants table refers to.
+
+## Rome graphs: time estimate (2026-12-19)
+
+Branch and bound only, on a sample of 2 graphs per number of vertices (182 graphs), with
+a 60 s limit and 6 parallel jobs on the laptop (i7-10750H, 6 cores), weighted by the
+number of Rome graphs of each size:
+
+| | Solved within 60 s | Mean time of the solved ones | Whole set, 60 s limit | Whole set, 600 s limit |
+|---|---|---|---|---|
+| Thinness | 64% (all up to n = 49, none from n = 80) | under 1 s | 69 CPU h, ~12 h with 6 jobs | ~680 CPU h, ~5 days with 6 jobs |
+| Proper thinness | 23% (all up to n = 19, none from n = 40) | up to 4 s | 149 CPU h, ~1 day with 6 jobs | ~1490 CPU h, ~10 days with 6 jobs |
+
+The 600 s column counts every graph that timed out at 60 s as taking the full 600 s.
+That's realistic: the runs are bimodal (solved in seconds or not at all), and 6 borderline
+timeouts (thinness with n = 50 to 55, proper thinness with n = 27 to 32) rerun with 600 s
+still timed out. So a 10-minute limit would multiply the time by 10 for almost no extra
+graphs solved.
+
+## Open decisions
+- Time limit: 10 minutes as RR, or less. On Rome, 60 s solves almost the same graphs.
+- Rome graphs: all of them with a 60 s limit (about 1.5 days for both problems with 6
+  jobs), or a stratified sample with a longer limit.
+- Whether to improve the search for graphs like the Rome ones before running them: it
+  stops finishing at about 50 vertices for thinness and 30 for proper thinness.

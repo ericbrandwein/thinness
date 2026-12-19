@@ -1,0 +1,449 @@
+"""Compares the exact methods for thinness and proper thinness on the same graphs.
+
+    python -m experiments.comparison [--problems PROBLEM ...] [--methods METHOD ...]
+        [--families FAMILY ...] [--graphs-per-size N] [--rome-per-size N]
+        [--time-limit SECONDS] [--jobs N] [--output FILE]
+    python -m experiments.comparison --summary [--output FILE]
+
+The methods are the branch and bound, the dynamic programming algorithm (only for
+thinness), the Z3 formulation, and trying every order of the vertices as Bonomo and
+de Estrada. Each one solves each graph, and each run is written as a row of the
+output CSV file.
+
+The families are random graphs G(n, p), with p = 0.1, ..., 0.9, and the Rome graphs,
+which must be downloaded first with `python -m experiments.datasets rome`. Each
+random graph is generated with its own fixed seed, so the graphs are the same every
+time, and the graph6 of every graph is in the output. With --rome-per-size, only
+that many Rome graphs of each number of vertices are solved, chosen at random with
+a fixed seed.
+
+Each run is done in its own process, which is killed if it doesn't finish within
+the time limit. Runs shorter than a tenth of a second are repeated, and the
+shortest time is recorded. On random graphs, once a method times out on a density,
+it isn't run on its larger graphs, which are recorded as skipped. With --jobs,
+that many runs are done at the same time. The times are only comparable between
+runs done with the same number of jobs.
+
+Runs already in the output file are not repeated, so an interrupted experiment
+resumes where it stopped. At the end, and with --summary, it prints for each
+family, size and method how many graphs it solved and their average time, and the
+graphs on which the methods disagree.
+"""
+import argparse
+import collections
+import csv
+import dataclasses
+import math
+import multiprocessing
+import multiprocessing.connection
+import os
+import random
+import time
+import zlib
+from collections.abc import Callable, Iterator
+
+from cysignals.alarm import AlarmInterrupt, alarm, cancel_alarm
+from sage.graphs.graph import Graph
+from sage.graphs.graph_generators import graphs
+from sage.misc.randstate import set_random_seed
+
+from experiments import datasets
+from proper_thinness.branch_and_bound import calculate_proper_thinness
+from thinness.branch_and_bound import calculate_thinness
+from thinness.dynamic_programming import calculate_thinness_with_dynamic_programming
+from thinness.order_enumeration import proper_thinness_by_order_enumeration, thinness_by_order_enumeration
+from thinness.z3 import Z3ProperThinnessSolver, Z3ThinnessSolver
+
+THINNESS = 'thinness'
+PROPER_THINNESS = 'proper-thinness'
+BRANCH_AND_BOUND = 'branch-and-bound'
+DYNAMIC_PROGRAMMING = 'dynamic-programming'
+Z3 = 'z3'
+ORDER_ENUMERATION = 'order-enumeration'
+
+OK = 'ok'
+TIMEOUT = 'timeout'
+SKIPPED = 'skipped'
+ERROR = 'error'
+DEFAULT_OUTPUT = 'experiments/comparison.csv'
+DEFAULT_TIME_LIMIT = 600
+DEFAULT_GRAPHS_PER_SIZE = 10
+# Runs shorter than this are repeated up to MAX_REPETITIONS times in total.
+MIN_MEASURED_SECONDS = 0.1
+MAX_REPETITIONS = 10
+# A run that doesn't stop this long after the time limit is killed.
+KILL_GRACE_SECONDS = 5
+COLUMNS = [
+    'problem', 'family', 'series', 'size', 'index', 'n', 'm', 'graph6',
+    'method', 'status', 'value', 'seconds', 'cpu_seconds', 'nodes', 'thinness_nodes', 'error',
+]
+
+
+def _branch_and_bound_thinness(graph: Graph) -> tuple[int, dict]:
+    statistics = {}
+    return calculate_thinness(graph, statistics=statistics), statistics
+
+
+def _branch_and_bound_proper_thinness(graph: Graph) -> tuple[int, dict]:
+    statistics = {}
+    return calculate_proper_thinness(graph, statistics=statistics), statistics
+
+
+def _dynamic_programming(graph: Graph) -> tuple[int, dict]:
+    thinness, states = calculate_thinness_with_dynamic_programming(graph, count_states=True)
+    return thinness, {'nodes': states}
+
+
+def _z3_thinness(graph: Graph) -> tuple[int, dict]:
+    return Z3ThinnessSolver(graph.order()).solve(graph).thinness, {}
+
+
+def _z3_proper_thinness(graph: Graph) -> tuple[int, dict]:
+    return Z3ProperThinnessSolver(graph.order()).solve(graph).thinness, {}
+
+
+def _order_enumeration_thinness(graph: Graph) -> tuple[int, dict]:
+    return thinness_by_order_enumeration(graph), {}
+
+
+def _order_enumeration_proper_thinness(graph: Graph) -> tuple[int, dict]:
+    return proper_thinness_by_order_enumeration(graph), {}
+
+
+# Each method takes a graph with vertices 0, ..., n-1, and returns the value and the statistics of the search.
+METHODS: dict[str, dict[str, Callable[[Graph], tuple[int, dict]]]] = {
+    THINNESS: {
+        BRANCH_AND_BOUND: _branch_and_bound_thinness,
+        DYNAMIC_PROGRAMMING: _dynamic_programming,
+        Z3: _z3_thinness,
+        ORDER_ENUMERATION: _order_enumeration_thinness,
+    },
+    PROPER_THINNESS: {
+        BRANCH_AND_BOUND: _branch_and_bound_proper_thinness,
+        Z3: _z3_proper_thinness,
+        ORDER_ENUMERATION: _order_enumeration_proper_thinness,
+    },
+}
+
+RANDOM = 'random'
+ROME = 'rome'
+FAMILIES = [RANDOM, ROME]
+DENSITIES = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+RANDOM_SIZES = {
+    THINNESS: [6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40],
+    PROPER_THINNESS: [6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+}
+
+
+@dataclasses.dataclass
+class Case:
+    family: str
+    series: object
+    size: int
+    index: int
+    graph: Graph
+
+    def key(self) -> tuple[str, str, str, str]:
+        return self.family, _series_key(self.series), str(self.size), str(self.index)
+
+
+def generate_cases(
+    problem: str,
+    families: list[str],
+    graphs_per_size: int,
+    rome_per_size: int | None,
+    rome_directory: str,
+) -> Iterator[Case]:
+    """The graphs of each family, by increasing size."""
+    for family in families:
+        if family == RANDOM:
+            for density in DENSITIES:
+                for n in RANDOM_SIZES[problem]:
+                    for index in range(graphs_per_size):
+                        set_random_seed(zlib.crc32(f'{RANDOM}/{density}/{n}/{index}'.encode()))
+                        yield Case(RANDOM, density, n, index, graphs.RandomGNP(n, density).relabel(inplace=False))
+        elif family == ROME:
+            files_by_size = collections.defaultdict(list)
+            for n, graph_id, path in datasets.rome_graph_files(rome_directory):
+                files_by_size[n].append((graph_id, path))
+            for n, files in sorted(files_by_size.items()):
+                if rome_per_size is not None:
+                    files = sorted(random.Random(n).sample(files, min(rome_per_size, len(files))))
+                for graph_id, path in files:
+                    yield Case(ROME, None, n, graph_id, datasets.read_graphml(path))
+
+
+@dataclasses.dataclass
+class Run:
+    problem: str
+    method: str
+    case: Case
+
+    def key(self) -> tuple[str, ...]:
+        return self.problem, *self.case.key(), self.method
+
+    def series_key(self) -> tuple[str, str, str, str]:
+        return self.problem, self.case.family, _series_key(self.case.series), self.method
+
+
+def solve(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
+    """The status, the value found, the seconds and CPU seconds taken, and the statistics of the search.
+
+    A run shorter than MIN_MEASURED_SECONDS is repeated, and the shortest is kept.
+    """
+    result = _solve_once(problem, method, graph, time_limit)
+    total_seconds = result['seconds']
+    repetitions = 1
+    while result['status'] == OK and total_seconds < MIN_MEASURED_SECONDS and repetitions < MAX_REPETITIONS:
+        repetition = _solve_once(problem, method, graph, time_limit)
+        total_seconds += repetition['seconds']
+        repetitions += 1
+        if repetition['seconds'] < result['seconds']:
+            result = repetition
+    return result
+
+
+def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
+    start, cpu_start = time.perf_counter(), time.process_time()
+    alarm(time_limit)
+    try:
+        value, statistics = METHODS[problem][method](graph)
+        status = OK
+    except AlarmInterrupt:
+        value, statistics = '', {}
+        status = TIMEOUT
+    finally:
+        cancel_alarm()
+    return {
+        'status': status,
+        'value': value,
+        'seconds': time.perf_counter() - start,
+        'cpu_seconds': time.process_time() - cpu_start,
+        'nodes': statistics.get('nodes', ''),
+        'thinness_nodes': statistics.get('thinness_nodes', ''),
+    }
+
+
+def _solve_in_child(connection, problem: str, method: str, graph: Graph, time_limit: float):
+    try:
+        result = solve(problem, method, graph, time_limit)
+    except Exception as error:
+        result = {'status': ERROR, 'error': repr(error)}
+    connection.send(result)
+    connection.close()
+
+
+@dataclasses.dataclass
+class _RunningProcess:
+    run: Run
+    process: multiprocessing.Process
+    connection: multiprocessing.connection.Connection
+    start: float
+
+
+def run(
+    problems: list[str],
+    methods: list[str] | None,
+    families: list[str],
+    graphs_per_size: int,
+    rome_per_size: int | None,
+    rome_directory: str,
+    time_limit: float,
+    jobs: int,
+    output: str,
+):
+    rows = _read_rows(output)
+    done = {_row_key(row) for row in rows}
+    # The smallest size at which each method timed out on each series of random graphs.
+    timed_out_at = {}
+    for row in rows:
+        _record_timeout(timed_out_at, row)
+
+    pending = collections.deque(
+        Run(problem, method, case)
+        for problem in problems
+        for case in generate_cases(problem, families, graphs_per_size, rome_per_size, rome_directory)
+        for method in METHODS[problem]
+        if methods is None or method in methods
+    )
+    pending = collections.deque(run for run in pending if run.key() not in done)
+    print(f'{len(pending)} runs to do', flush=True)
+
+    context = multiprocessing.get_context('fork')
+    running: list[_RunningProcess] = []
+    is_new_file = not os.path.exists(output)
+    with open(output, 'a', newline='') as file:
+        writer = csv.DictWriter(file, COLUMNS)
+        if is_new_file:
+            writer.writeheader()
+
+        def finish(run: Run, result: dict):
+            row = _row(run, result)
+            _record_timeout(timed_out_at, row)
+            writer.writerow(row)
+            file.flush()
+            seconds = f" {result['seconds']:.3f}s" if 'seconds' in result else ''
+            nodes = f" {result['nodes']} nodes" if result.get('nodes', '') != '' else ''
+            error = f" {result['error']}" if 'error' in result else ''
+            print(
+                f"{run.problem} {run.case.family} {run.case.series} {run.case.size} #{run.case.index} {run.method}: "
+                f"{result['status']} {result.get('value', '')}{seconds}{nodes}{error}",
+                flush=True,
+            )
+
+        while pending or running:
+            while pending and len(running) < jobs:
+                next_run = pending.popleft()
+                if next_run.case.family == RANDOM and next_run.case.size > timed_out_at.get(next_run.series_key(), math.inf):
+                    finish(next_run, {'status': SKIPPED})
+                    continue
+                receiving, sending = context.Pipe(duplex=False)
+                process = context.Process(
+                    target=_solve_in_child,
+                    args=(sending, next_run.problem, next_run.method, next_run.case.graph, time_limit),
+                )
+                process.start()
+                sending.close()
+                running.append(_RunningProcess(next_run, process, receiving, time.perf_counter()))
+            if not running:
+                continue
+
+            multiprocessing.connection.wait([running_process.connection for running_process in running], timeout=1)
+            still_running = []
+            for running_process in running:
+                result = None
+                if running_process.connection.poll():
+                    try:
+                        result = running_process.connection.recv()
+                    except EOFError:
+                        result = {'status': ERROR, 'error': 'the process exited without a result'}
+                elif not running_process.process.is_alive():
+                    result = {'status': ERROR, 'error': f'the process exited with code {running_process.process.exitcode}'}
+                elif time.perf_counter() - running_process.start > time_limit + KILL_GRACE_SECONDS:
+                    running_process.process.kill()
+                    result = {'status': TIMEOUT, 'seconds': time.perf_counter() - running_process.start}
+                if result is None:
+                    still_running.append(running_process)
+                else:
+                    running_process.process.join()
+                    running_process.connection.close()
+                    finish(running_process.run, result)
+            running = still_running
+    summarize(output)
+
+
+def _record_timeout(timed_out_at: dict, row: dict):
+    if row['family'] == RANDOM and row['status'] == TIMEOUT:
+        series_key = (row['problem'], row['family'], row['series'], row['method'])
+        timed_out_at[series_key] = min(timed_out_at.get(series_key, math.inf), int(row['size']))
+
+
+def _row(run: Run, result: dict) -> dict:
+    return {
+        'problem': run.problem,
+        'family': run.case.family,
+        'series': _series_key(run.case.series),
+        'size': run.case.size,
+        'index': run.case.index,
+        'n': run.case.graph.order(),
+        'm': run.case.graph.size(),
+        'graph6': run.case.graph.graph6_string(),
+        'method': run.method,
+        **result,
+    }
+
+
+def summarize(output: str):
+    """For each family, size and method, the graphs solved and their average time, and the graphs where the methods disagree."""
+    rows = _read_rows(output)
+    by_graph = collections.defaultdict(dict)
+    for row in rows:
+        by_graph[row['problem'], row['family'], row['series'], row['size'], row['index']][row['method']] = row
+
+    for problem in METHODS:
+        graph_keys = [key for key in by_graph if key[0] == problem]
+        if not graph_keys:
+            continue
+        mismatches = [key for key in graph_keys if len({row['value'] for row in by_graph[key].values() if row['status'] == OK}) > 1]
+        print(f'\n{problem}: {len(graph_keys)} graphs, {len(mismatches)} where the methods disagree')
+        for key in mismatches:
+            values = {method: row['value'] for method, row in by_graph[key].items() if row['status'] == OK}
+            print(f'  {key}: {values}')
+
+        methods = [method for method in METHODS[problem] if any(method in by_graph[key] for key in graph_keys)]
+        groups = collections.defaultdict(list)
+        for key in graph_keys:
+            _, family, series, size, _ = key
+            groups[family, series, _size_group(family, int(size))].append(key)
+        print('\nGraphs solved out of those run, and their average seconds:')
+        print('\t'.join(['family', 'series', 'size', *methods]))
+        for family, series, size_group in sorted(groups, key=lambda group: (group[0], group[1], group[2][0])):
+            cells = []
+            for method in methods:
+                method_rows = [by_graph[key][method] for key in groups[family, series, size_group] if method in by_graph[key]]
+                solved = [row for row in method_rows if row['status'] == OK]
+                if not method_rows:
+                    cells.append('-')
+                    continue
+                average = f' {sum(float(row["seconds"]) for row in solved) / len(solved):.3f}s' if solved else ''
+                cells.append(f'{len(solved)}/{len(method_rows)}{average}')
+            print('\t'.join([family, series, _format_size_group(size_group), *cells]))
+
+
+def _size_group(family: str, size: int) -> tuple[int, int]:
+    """The sizes grouped in a row of the summary: each size on its own, and the Rome graphs by tens of vertices."""
+    if family == ROME:
+        return size // 10 * 10, size // 10 * 10 + 9
+    return size, size
+
+
+def _format_size_group(size_group: tuple[int, int]) -> str:
+    return str(size_group[0]) if size_group[0] == size_group[1] else f'{size_group[0]}-{size_group[1]}'
+
+
+def _read_rows(output: str) -> list[dict]:
+    if not os.path.exists(output):
+        return []
+    with open(output, newline='') as file:
+        return list(csv.DictReader(file))
+
+
+def _series_key(series) -> str:
+    """The series as it is written in the output file, where None is empty."""
+    return '' if series is None else str(series)
+
+
+def _row_key(row: dict) -> tuple[str, ...]:
+    return row['problem'], row['family'], row['series'], row['size'], row['index'], row['method']
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--problems', nargs='+', choices=list(METHODS), default=list(METHODS))
+    parser.add_argument(
+        '--methods', nargs='+', choices=sorted({method for methods in METHODS.values() for method in methods}),
+        help='all of them by default',
+    )
+    parser.add_argument('--families', nargs='+', choices=FAMILIES, default=[RANDOM])
+    parser.add_argument('--graphs-per-size', type=int, default=DEFAULT_GRAPHS_PER_SIZE, help='random graphs for each size and density')
+    parser.add_argument('--rome-per-size', type=int, help='Rome graphs for each number of vertices, all of them by default')
+    parser.add_argument('--rome-directory', default=datasets.DEFAULT_ROME_DIRECTORY)
+    parser.add_argument('--time-limit', type=float, default=DEFAULT_TIME_LIMIT)
+    parser.add_argument('--jobs', type=int, default=1)
+    parser.add_argument('--output', default=DEFAULT_OUTPUT)
+    parser.add_argument('--summary', action='store_true', help='only print the summary of the output file')
+    arguments = parser.parse_args()
+    if arguments.summary:
+        summarize(arguments.output)
+    else:
+        run(
+            arguments.problems,
+            arguments.methods,
+            arguments.families,
+            arguments.graphs_per_size,
+            arguments.rome_per_size,
+            arguments.rome_directory,
+            arguments.time_limit,
+            arguments.jobs,
+            arguments.output,
+        )
