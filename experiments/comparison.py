@@ -2,7 +2,7 @@
 
     python -m experiments.comparison [--problems PROBLEM ...] [--methods METHOD ...]
         [--families FAMILY ...] [--graphs-per-size N] [--rome-per-size N]
-        [--time-limit SECONDS] [--jobs N] [--output FILE]
+        [--time-limit SECONDS] [--memory-limit GIB] [--jobs N] [--output FILE]
     python -m experiments.comparison --summary [--output FILE]
 
 The methods are the branch and bound, the dynamic programming algorithm (only for
@@ -19,10 +19,15 @@ a fixed seed.
 
 Each run is done in its own process, which is killed if it doesn't finish within
 the time limit. Runs shorter than a tenth of a second are repeated, and the
-shortest time is recorded. On random graphs, once a method times out on a density,
+shortest time is recorded. On random graphs, once a method times out or runs out of memory on a density,
 it isn't run on its larger graphs, which are recorded as skipped. With --jobs,
 that many runs are done at the same time. The times are only comparable between
 runs done with the same number of jobs.
+
+Each run can use at most --memory-limit GiB more memory than when it starts, and
+a run that needs more is recorded as out of memory. The limit times --jobs must fit
+in the memory of the machine: without a limit, the dynamic programming fills the
+memory and swap of a 16 GB laptop in under a minute.
 
 Runs already in the output file are not repeated, so an interrupted experiment
 resumes where it stopped. At the end, and with --summary, it prints for each
@@ -38,6 +43,7 @@ import multiprocessing
 import multiprocessing.connection
 import os
 import random
+import resource
 import time
 import zlib
 from collections.abc import Callable, Iterator
@@ -50,7 +56,7 @@ from sage.misc.randstate import set_random_seed
 from experiments import datasets
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from thinness.branch_and_bound import calculate_thinness
-from thinness.dynamic_programming import calculate_thinness_with_dynamic_programming
+from thinness.dynamic_programming_64 import calculate_thinness_with_dynamic_programming
 from thinness.order_enumeration import proper_thinness_by_order_enumeration, thinness_by_order_enumeration
 from thinness.z3 import Z3ProperThinnessSolver, Z3ThinnessSolver
 
@@ -63,10 +69,12 @@ ORDER_ENUMERATION = 'order-enumeration'
 
 OK = 'ok'
 TIMEOUT = 'timeout'
+MEMORY = 'memory'
 SKIPPED = 'skipped'
 ERROR = 'error'
 DEFAULT_OUTPUT = 'experiments/comparison.csv'
 DEFAULT_TIME_LIMIT = 60
+DEFAULT_MEMORY_LIMIT_GIB = 2
 DEFAULT_GRAPHS_PER_SIZE = 10
 # Runs shorter than this are repeated up to MAX_REPETITIONS times in total.
 MIN_MEASURED_SECONDS = 0.1
@@ -212,6 +220,9 @@ def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> d
     except AlarmInterrupt:
         value, statistics = '', {}
         status = TIMEOUT
+    except MemoryError:
+        value, statistics = '', {}
+        status = MEMORY
     finally:
         cancel_alarm()
     return {
@@ -224,13 +235,22 @@ def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> d
     }
 
 
-def _solve_in_child(connection, problem: str, method: str, graph: Graph, time_limit: float):
+def _solve_in_child(connection, problem: str, method: str, graph: Graph, time_limit: float, memory_limit_gib: float):
+    _limit_memory(memory_limit_gib)
     try:
         result = solve(problem, method, graph, time_limit)
     except Exception as error:
         result = {'status': ERROR, 'error': repr(error)}
     connection.send(result)
     connection.close()
+
+
+def _limit_memory(memory_limit_gib: float):
+    """Lets this process allocate at most `memory_limit_gib` GiB more, after which malloc fails."""
+    with open('/proc/self/status') as status:
+        data_kib = next(int(line.split()[1]) for line in status if line.startswith('VmData:'))
+    limit = data_kib * 1024 + int(memory_limit_gib * 2**30)
+    resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
 
 
 @dataclasses.dataclass
@@ -251,10 +271,11 @@ def run(
     time_limit: float,
     jobs: int,
     output: str,
+    memory_limit_gib: float = DEFAULT_MEMORY_LIMIT_GIB,
 ):
     rows = _read_rows(output)
     done = {_row_key(row) for row in rows}
-    # The smallest size at which each method timed out on each series of random graphs.
+    # The smallest size at which each method timed out or ran out of memory on each series of random graphs.
     timed_out_at = {}
     for row in rows:
         _record_timeout(timed_out_at, row)
@@ -300,7 +321,7 @@ def run(
                 receiving, sending = context.Pipe(duplex=False)
                 process = context.Process(
                     target=_solve_in_child,
-                    args=(sending, next_run.problem, next_run.method, next_run.case.graph, time_limit),
+                    args=(sending, next_run.problem, next_run.method, next_run.case.graph, time_limit, memory_limit_gib),
                 )
                 process.start()
                 sending.close()
@@ -333,7 +354,7 @@ def run(
 
 
 def _record_timeout(timed_out_at: dict, row: dict):
-    if row['family'] == RANDOM and row['status'] == TIMEOUT:
+    if row['family'] == RANDOM and row['status'] in (TIMEOUT, MEMORY):
         series_key = (row['problem'], row['family'], row['series'], row['method'])
         timed_out_at[series_key] = min(timed_out_at.get(series_key, math.inf), int(row['size']))
 
@@ -429,6 +450,10 @@ if __name__ == '__main__':
     parser.add_argument('--rome-per-size', type=int, help='Rome graphs for each number of vertices, all of them by default')
     parser.add_argument('--rome-directory', default=datasets.DEFAULT_ROME_DIRECTORY)
     parser.add_argument('--time-limit', type=float, default=DEFAULT_TIME_LIMIT)
+    parser.add_argument(
+        '--memory-limit', type=float, default=DEFAULT_MEMORY_LIMIT_GIB,
+        help='GiB that each run can allocate; times --jobs, it must fit in memory',
+    )
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--output', default=DEFAULT_OUTPUT)
     parser.add_argument('--summary', action='store_true', help='only print the summary of the output file')
@@ -446,4 +471,5 @@ if __name__ == '__main__':
             arguments.time_limit,
             arguments.jobs,
             arguments.output,
+            arguments.memory_limit,
         )
