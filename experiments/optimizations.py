@@ -61,7 +61,7 @@ OK = 'ok'
 TIMEOUT = 'timeout'
 SKIPPED = 'skipped'
 DEFAULT_OUTPUT = 'experiments/optimizations.csv'
-DEFAULT_TIME_LIMIT = 30
+DEFAULT_TIME_LIMIT = 60
 # Runs shorter than this are repeated up to MAX_REPETITIONS times in total.
 MIN_MEASURED_SECONDS = 0.1
 MAX_REPETITIONS = 10

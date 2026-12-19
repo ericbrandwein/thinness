@@ -66,7 +66,7 @@ TIMEOUT = 'timeout'
 SKIPPED = 'skipped'
 ERROR = 'error'
 DEFAULT_OUTPUT = 'experiments/comparison.csv'
-DEFAULT_TIME_LIMIT = 600
+DEFAULT_TIME_LIMIT = 60
 DEFAULT_GRAPHS_PER_SIZE = 10
 # Runs shorter than this are repeated up to MAX_REPETITIONS times in total.
 MIN_MEASURED_SECONDS = 0.1

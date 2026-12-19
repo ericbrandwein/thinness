@@ -40,11 +40,12 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
   (`max_prefix_length`, `max_seen_entries = 10^6`).
 - A table of variants as in RR's Table 1, naming each `Optimization` flag after its lemma
   in the article.
-- Time limit: RR uses 10 minutes. To decide (see the open decisions below).
+- Time limit: 60 s per graph and method (decided 2026-12-19). RR uses 10 minutes, but on
+  the Rome graphs 10 minutes solves almost no more graphs than 60 s (see the estimate below).
 
 ### E1. Comparison with the other exact methods (RR §4.2)
 - Random G(n, p) with p in 0.1, ..., 0.9, and n growing until every method but the B&B
-  times out. RR used 1000 instances per n; 50 to 100 per (n, p) should be enough.
+  times out. RR used 1000 instances per n; we use 50 per (n, p) (see the decisions below).
 - Plots as in RR: average time against density (log scale, one curve per method), box
   plots at the largest n, and time against n for each density.
 - Thinness: B&B, DP, Z3, Bonomo–de Estrada. Proper thinness: B&B, DP, Z3, Bonomo–de Estrada.
@@ -57,7 +58,7 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 - `python -m experiments.optimizations` already runs, for both problems and on 8 families,
   the default rules, the default without each rule, the default with each non-default
   rule, and no rules at all, with time and nodes. It has only been run with a 30 s limit:
-  run it again with the final time limit.
+  run it again with the final 60 s limit.
 - RR adds rules one at a time. Main text: cumulative variants, which show what each rule
   adds on top of the previous ones (code task 8). Appendix: leave-one-out, which shows what
   each rule is worth when all the others are on.
@@ -118,6 +119,8 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 9. [ ] OptiMathSat as another method in `experiments/comparison.py`: write the same model
    as SMT-LIB 2 (Z3's `Optimize.sexpr()` gives it) and run the `optimathsat` binary on it.
    Check its license for research use.
+10. [ ] Parallel slowdown check: about 30 graphs of E1, solved by every method once with 1
+   job and once with 6, comparing the times of each method.
 
 ## Article work the write-up depends on
 - [ ] Intro TODO in `main.tex`: the formulation is Brito's and the code is ours, so say
@@ -142,9 +145,38 @@ timeouts (thinness with n = 50 to 55, proper thinness with n = 27 to 32) rerun w
 still timed out. So a 10-minute limit would multiply the time by 10 for almost no extra
 graphs solved.
 
-## Open decisions
-- Time limit: 10 minutes as RR, or less. On Rome, 60 s solves almost the same graphs.
-- Rome graphs: all of them with a 60 s limit (about 1.5 days for both problems with 6
-  jobs), or a stratified sample with a longer limit.
-- Whether to improve the search for graphs like the Rome ones before running them: it
-  stops finishing at about 50 vertices for thinness and 30 for proper thinness.
+## Decisions (2026-12-19)
+- Time limit: 60 s per graph and method. It is the default of `experiments/comparison.py`
+  and `experiments/optimizations.py`.
+- The B&B doesn't change anymore: the experiments measure it as it is. On the Rome graphs it
+  stops finishing at about 50 vertices for thinness and 30 for proper thinness, and the
+  article reports that as it is.
+- So all the Rome graphs can be run with the 60 s limit: about 1.5 days for both problems
+  with 6 jobs.
+- Random graphs per (n, p) in E1: 50 (`--graphs-per-size 50`). The plots vary much more
+  between graphs than between 50 and 100 samples, and the cost is in the graphs near each
+  method's limit, which take the full 60 s. Going to 100 later is free: the seed of each
+  graph depends only on (density, n, index) and the script resumes from the CSV, so only
+  the indices 50 to 99 would run, and the first 50 stay the same graphs.
+- In E1, plot the fraction of graphs solved per size next to the average time. Once one
+  graph of a size times out, the method skips the larger sizes of that density, and the
+  average over the solved graphs alone underestimates the time at the last sizes.
+- Rome graphs: 6 parallel jobs, one per physical core, not 12 (hyperthreads sharing a core
+  slow down much more). What matters there is which graphs are solved and the shape of the
+  log-scale time plots, and the runs are bimodal (solved in under 4 s or not in 600 s), so
+  a parallel slowdown of 10% to 30% doesn't change which graphs are solved. The CSV also
+  records the CPU time, which other jobs affect less than the wall time.
+- E1: 6 parallel jobs too, but only after checking the slowdown (code task 10). Methods
+  don't suffer equally from running in parallel: the DPs keep big tables in memory and may
+  slow down more than the B&B. If every method slows down by a similar amount (under 20%,
+  say), run E1 with 6 jobs (about 6 to 11 hours) and report the slowdown in the setup. If
+  not, run E1 with 1 job (one to three days).
+
+## Order of work
+1. Both DPs in Cython (code tasks 6 and 7).
+2. OptiMathSat (code task 9).
+3. Best solution on timeout and statistics (code tasks 3 and 4).
+4. Parallel slowdown check (code task 10), to decide the jobs of E1.
+5. Run E1 and E2, then the Rome graphs.
+
+Z3 and Bonomo–de Estrada don't change anymore, so their E1 runs could start before step 1.
