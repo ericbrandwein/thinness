@@ -5,8 +5,8 @@
         [--time-limit SECONDS] [--memory-limit GIB] [--jobs N] [--output FILE]
     python -m experiments.comparison --summary [--output FILE]
 
-The methods are the branch and bound, the dynamic programming algorithm (only for
-thinness), the Z3 formulation, and trying every order of the vertices as Bonomo and
+The methods are the branch and bound, the dynamic programming algorithm, the Z3
+formulation, and trying every order of the vertices as Bonomo and
 de Estrada. Each one solves each graph, and each run is written as a row of the
 output CSV file.
 
@@ -55,6 +55,7 @@ from sage.misc.randstate import set_random_seed
 
 from experiments import datasets
 from proper_thinness.branch_and_bound import calculate_proper_thinness
+from proper_thinness.dynamic_programming_64 import calculate_proper_thinness_with_dynamic_programming
 from thinness.branch_and_bound import calculate_thinness
 from thinness.dynamic_programming_64 import calculate_thinness_with_dynamic_programming
 from thinness.order_enumeration import proper_thinness_by_order_enumeration, thinness_by_order_enumeration
@@ -102,6 +103,11 @@ def _dynamic_programming(graph: Graph) -> tuple[int, dict]:
     return thinness, {'nodes': states}
 
 
+def _dynamic_programming_proper_thinness(graph: Graph) -> tuple[int, dict]:
+    proper_thinness, states = calculate_proper_thinness_with_dynamic_programming(graph, count_states=True)
+    return proper_thinness, {'nodes': states}
+
+
 def _z3_thinness(graph: Graph) -> tuple[int, dict]:
     return Z3ThinnessSolver(graph.order()).solve(graph).thinness, {}
 
@@ -128,6 +134,7 @@ METHODS: dict[str, dict[str, Callable[[Graph], tuple[int, dict]]]] = {
     },
     PROPER_THINNESS: {
         BRANCH_AND_BOUND: _branch_and_bound_proper_thinness,
+        DYNAMIC_PROGRAMMING: _dynamic_programming_proper_thinness,
         Z3: _z3_proper_thinness,
         ORDER_ENUMERATION: _order_enumeration_proper_thinness,
     },

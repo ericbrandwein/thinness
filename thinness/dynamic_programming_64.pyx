@@ -28,11 +28,11 @@ the branch and bound.
 """
 from libc.stdint cimport uint64_t
 from libc.string cimport memcpy
-from cysignals.memory cimport sig_free, sig_malloc, sig_realloc
 from cysignals.signals cimport sig_check
 from sage.graphs.graph import Graph
 
 from thinness.seen_states cimport SeenStates
+from thinness.state_stack cimport StateStack
 
 MAX_VERTICES = 64
 
@@ -69,8 +69,8 @@ cdef class _Context:
     # The keys of the states already expanded.
     cdef SeenStates seen_states
     # The states to expand with the current number of classes, and with one more.
-    cdef _Stack current
-    cdef _Stack next
+    cdef StateStack current
+    cdef StateStack next
 
     def __cinit__(self, graph: Graph, max_states):
         cdef int n = graph.order()
@@ -90,8 +90,8 @@ cdef class _Context:
         if max_states is not None:
             max_size = max_states
         self.seen_states = SeenStates(1, max(n, 1), max_size)
-        self.current = _Stack()
-        self.next = _Stack()
+        self.current = StateStack(1)
+        self.next = StateStack(1)
 
 
 cdef int _search(_Context ctx, int upper_bound) except -1:
@@ -116,7 +116,7 @@ cdef int _search(_Context ctx, int upper_bound) except -1:
     cdef int j
     cdef bint repeated
     cdef size_t size_before
-    cdef _Stack swap
+    cdef StateStack swap
 
     ctx.current.push_state(0, parts, 0, 0)
     while classes < upper_bound:
@@ -185,7 +185,7 @@ cdef int _search(_Context ctx, int upper_bound) except -1:
 
 cdef inline int _push(
     _Context ctx,
-    _Stack stack,
+    StateStack stack,
     uint64_t placed,
     uint64_t* parts,
     int parts_used,
@@ -206,44 +206,3 @@ cdef inline int _push(
         stack.push_state(placed, parts, parts_used, free_parts)
     return 0
 
-
-cdef class _Stack:
-    """A stack of states. Each state is stored as the suffix neighbors of its classes
-    with suffix neighbors, then its placed vertices, then the number of those classes
-    and of the classes without suffix neighbors in one word."""
-    cdef uint64_t* data
-    cdef size_t size
-    cdef size_t capacity
-
-    def __cinit__(self):
-        self.capacity = 1024
-        self.size = 0
-        self.data = <uint64_t*>sig_malloc(self.capacity * sizeof(uint64_t))
-        if self.data == NULL:
-            raise MemoryError
-
-    def __dealloc__(self):
-        sig_free(self.data)
-
-    cdef inline int push_state(self, uint64_t placed, uint64_t* parts, int parts_used, int free_parts) except -1:
-        cdef size_t words = parts_used + 2
-        cdef uint64_t* new_data
-        if self.size + words > self.capacity:
-            new_data = <uint64_t*>sig_realloc(self.data, 2 * self.capacity * sizeof(uint64_t))
-            if new_data == NULL:
-                raise MemoryError('No room for more states')
-            self.data = new_data
-            self.capacity *= 2
-        memcpy(self.data + self.size, parts, parts_used * sizeof(uint64_t))
-        self.data[self.size + parts_used] = placed
-        self.data[self.size + parts_used + 1] = <uint64_t>parts_used | (<uint64_t>free_parts << 8)
-        self.size += words
-        return 0
-
-    cdef inline void pop_state(self, uint64_t* placed, uint64_t* parts, int* parts_used, int* free_parts) noexcept:
-        cdef uint64_t header = self.data[self.size - 1]
-        parts_used[0] = header & 0xFF
-        free_parts[0] = header >> 8
-        placed[0] = self.data[self.size - 2]
-        self.size -= parts_used[0] + 2
-        memcpy(parts, self.data + self.size, parts_used[0] * sizeof(uint64_t))

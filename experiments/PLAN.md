@@ -104,13 +104,12 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 4. [ ] Statistics: number of stored seen states (E4), peak memory.
 5. [ ] Datasets: Rome graphs done (`python -m experiments.datasets rome`). TreewidthLIB and
    VSPLIB if we want direct overlap with RR.
-6. [ ] Proper thinness DP (`sec:dp-proper-thinness` in `dp.tex`, theorem
+6. [x] Proper thinness DP (`proper_thinness/dynamic_programming_64.pyx`) (`sec:dp-proper-thinness` in `dp.tex`, theorem
    `fact:proper-thinness-dp-algorithm`), not implemented yet. Implement it as the theorem
    states it, with the next vertex of each class in the state: the simpler state of the
    B&B seen states, (W, multiset of (S(C), F(C))), doesn't keep the min{3^n, 2^n n^k}
    bound. Add it to `experiments/comparison.py`.
-7. [ ] (thinness done in `thinness/dynamic_programming_64.pyx`, used by
-   `experiments/comparison.py`; proper thinness to do) Port the thinness DP to Cython with 64-bit words, reusing the seen-state hash table
+7. [x] (`thinness/dynamic_programming_64.pyx`, both DPs in `experiments/comparison.py`) Port the thinness DP to Cython with 64-bit words, reusing the seen-state hash table
    of the B&B to store the states, and write the proper thinness DP the same way. Today
    the thinness DP is 82 lines of Python with sets and dicts, so its times would mostly
    measure the language. More than 64 vertices is not needed, as the DP runs out of
@@ -197,6 +196,19 @@ graphs solved.
   memory, not by time: it fills 0.5 GiB in about 0.6 s (random graphs with n = 18 to 24
   at most densities, n = 40 at p = 0.1). Report its memory limit in the setup, and the
   memory of each method if task 4 measures it.
+- The proper thinness DP follows the theorem: each open class has a next vertex, chosen
+  when its greatest vertex is placed (any unplaced vertex that is not another class's
+  next and not forbidden, or none, which closes the class). Closed classes are only
+  counted, and it explores in increasing number of classes like the thinness DP. Same
+  values as the B&B on 1000 random graphs with up to 10 vertices (and as the order
+  enumeration up to 7). It is much weaker than the thinness DP, as the choice of next
+  vertex multiplies the states by up to n per class: with 1.5 GiB it runs out of memory
+  at about n = 14 (G(14, 0.5), Q4), where the B&B takes 0.1 s, and the 4x4 grid takes
+  75,533 states. With 1 GiB, one graph per size: largest solved n = 36 for thinness and
+  18 for proper thinness, always stopped by memory and never by the 20 s limit.
+  If the article wants a stronger proper thinness DP, the alternative is the B&B's state
+  (W, multiset of (S(C), F(C))), which loses the theorem's bound but may be smaller in
+  practice; not done.
 - Strong Greedy Placement (proper thinness `GREEDY_EXISTING_PART`) stays for now: without
   it, proper thinness is 13% to 24% faster on hypercubes and random graphs but solves no
   more graphs, and 3 more cographs time out. To decide after running the proper thinness
