@@ -219,6 +219,16 @@ graphs solved.
   If the article wants a stronger proper thinness DP, the alternative is the B&B's state
   (W, multiset of (S(C), F(C))), which loses the theorem's bound but may be smaller in
   practice; not done.
+- The seen-state table of both B&Bs now holds up to 16 million states
+  (`DEFAULT_MAX_SEEN_ENTRIES`), not 1 million. Once the table is full, the search stops
+  recognizing repeated states and blows up: of the 9 graphs of E2 that time out with the
+  current defaults, 6 are solved in under 8 s with 16 million (3 G(24, 0.8) and Q5 for
+  thinness, a tree with 40 vertices and a cograph with 26 for proper thinness; 30 s
+  limit), using at most 765 MB. The crown with 18 vertices still times out and reached
+  2.1 GB in 30 s. A full table of 16 million proper thinness states takes an estimated
+  4 to 5 GB, more with over 64 vertices. So parallel runs need the harness's memory
+  limit; when the table can't grow, it behaves as full and the search goes on. The
+  article must state the cap. The first E2 run and the Rome estimate used 1 million.
 - Strong Greedy Placement (proper thinness `GREEDY_EXISTING_PART`) stays for now: without
   it, proper thinness is 13% to 24% faster on hypercubes and random graphs but solves no
   more graphs, and 3 more cographs time out. To decide after running the proper thinness
@@ -228,7 +238,7 @@ graphs solved.
 No result so far is final: every experiment runs again on the final code, from fresh CSV
 files.
 - [ ] E2 (`experiments/optimizations.py`): the first run used the old thinness default,
-  with `VERTEX_SEPARATION_BOUND`. It is kept in
+  with `VERTEX_SEPARATION_BOUND`, and a seen-state table of 1 million states. It is kept in
   `experiments/optimizations-with-vertex-separation-default.csv` for the vertex separation
   numbers only. Run it again into a fresh `experiments/optimizations.csv`:
   `systemd-inhibit --what=sleep:idle pipenv run python -m experiments.optimizations`.

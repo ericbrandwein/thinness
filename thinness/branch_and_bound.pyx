@@ -15,7 +15,7 @@ from thinness.vertex_separation import solution_from_vertex_separation
 
 # Seen states are recorded for prefixes of at most this length, None for every length.
 DEFAULT_MAX_PREFIX_LENGTH = None
-DEFAULT_MAX_SEEN_ENTRIES = 1_000_000
+DEFAULT_MAX_SEEN_ENTRIES = 16_000_000
 # Graphs with at most this many vertices are searched with 64-bit words instead of bitsets.
 MAX_VERTICES_FOR_WORDS = branch_and_bound_64.MAX_VERTICES
 
