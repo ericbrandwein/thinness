@@ -39,4 +39,9 @@ class Optimization(enum.IntFlag):
 
 ALL_OPTIMIZATIONS = functools.reduce(operator.or_, Optimization)
 # PART_DOMINANCE barely reduces the nodes searched, and costs more time than it saves.
-DEFAULT_OPTIMIZATIONS = ALL_OPTIMIZATIONS & ~Optimization.PART_DOMINANCE
+# VERTEX_SEPARATION_BOUND computes the vertex separation exactly, which takes longer
+# than the search itself on sparse graphs: more than 60 s on some trees with 100
+# vertices whose thinness the search finds in less than a second without it.
+DEFAULT_OPTIMIZATIONS = (
+    ALL_OPTIMIZATIONS & ~Optimization.PART_DOMINANCE & ~Optimization.VERTEX_SEPARATION_BOUND
+)

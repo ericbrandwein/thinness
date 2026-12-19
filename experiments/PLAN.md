@@ -172,6 +172,22 @@ graphs solved.
   say), run E1 with 6 jobs (about 6 to 11 hours) and report the slowdown in the setup. If
   not, run E1 with 1 job (one to three days).
 
+- `VERTEX_SEPARATION_BOUND` is no longer a default of the thinness B&B. The first E2 run
+  (60 s, `experiments/optimizations-with-vertex-separation-default.csv`) showed that the
+  exact vertex separation takes longer than the search on sparse graphs: 9.7 s and more
+  than 60 s on two trees with 100 vertices, which the search solves in 0.02 s and 0.4 s
+  without it, and it never saved time on the other families (0.82x the time overall
+  without it, 6 graphs not solved instead of 12). The pathwidth theorem stays in the
+  article as theory, and the experiment is worth reporting. E2 must be run again, as its
+  ratios are relative to the default. On the Rome graphs it changes nothing: 5 thinness
+  timeouts with n = 50 to 82 still time out without it.
+- The thinness DP also starts from the pathwidth bound (`_upper_bound` in
+  `thinness/dynamic_programming.py`): take this into account when porting it (task 7).
+- Strong Greedy Placement (proper thinness `GREEDY_EXISTING_PART`) stays for now: without
+  it, proper thinness is 13% to 24% faster on hypercubes and random graphs but solves no
+  more graphs, and 3 more cographs time out. To decide after running the proper thinness
+  Rome sample without it.
+
 ## Order of work
 1. Both DPs in Cython (code tasks 6 and 7).
 2. OptiMathSat (code task 9).
