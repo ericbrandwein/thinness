@@ -9,7 +9,6 @@ import argparse
 import statistics
 import time
 
-from sage import all
 from sage.graphs.graph_generators import graphs
 from sage.misc.randstate import set_random_seed
 

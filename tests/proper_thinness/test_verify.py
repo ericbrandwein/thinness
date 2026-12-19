@@ -1,5 +1,4 @@
 import unittest
-from sage import all
 from sage.graphs.graph_generators import graphs
 from proper_thinness.verify import verify_solution
 from thinness.consistent_solution import ConsistentSolution

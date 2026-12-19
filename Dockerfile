@@ -4,10 +4,10 @@ FROM archlinux
 WORKDIR /thinness-sage
 
 # Install packages
-RUN pacman -Syu --noconfirm sagemath python-pipenv gcc
+RUN pacman -Syu --noconfirm python-pipenv gcc nauty
 
 # Install pipenv dependencies
-RUN --mount=type=bind,source=.,target=. pipenv --site-packages install 
+RUN --mount=type=bind,source=.,target=. pipenv install
 
 # Specify the command to run when the container starts
 CMD [ "bash" ]

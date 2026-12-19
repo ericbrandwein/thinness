@@ -1,4 +1,3 @@
-from sage import all
 import textwrap
 from linetimer import CodeTimer
 from cysignals.alarm import alarm, cancel_alarm, AlarmInterrupt

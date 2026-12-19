@@ -29,7 +29,6 @@ as the geometric mean of the ratios over the graphs both solved, and on how many
 graphs it timed out. Graphs that both solve in less than 10 milliseconds are
 left out of the times, as those are mostly overhead.
 """
-from sage import all
 import argparse
 import collections
 import csv

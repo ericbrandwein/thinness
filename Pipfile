@@ -4,6 +4,11 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
+passagemath-graphs = "*"
+passagemath-groups = "*"
+passagemath-nauty = "*"
+networkx = "*"
+numpy = "*"
 z3-solver = "*"
 setuptools = "*"
 linetimer = "*"

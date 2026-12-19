@@ -17,7 +17,7 @@ They are generated with [minimal_graphs](minimal_graphs/):
 pipenv run python -m minimal_graphs.generate 11
 ```
 
-It writes the lists to `data/generated/`, as CSV files with the graph6 of each graph. As both parameters are hereditary, a graph is minimal if its value is larger than the values of the graphs obtained by removing one of its vertices, which are looked up in tables of the smaller orders. The tables also keep an optimal order of each graph for the proper thinness, so the proper thinness of most graphs is found by inserting a vertex in the order of a graph without it. The graphs with 10 vertices take about 40 CPU minutes, and the ones with 11 vertices about 79 CPU hours. It needs nauty (`geng` and its library), which comes with SageMath.
+It writes the lists to `data/generated/`, as CSV files with the graph6 of each graph. As both parameters are hereditary, a graph is minimal if its value is larger than the values of the graphs obtained by removing one of its vertices, which are looked up in tables of the smaller orders. The tables also keep an optimal order of each graph for the proper thinness, so the proper thinness of most graphs is found by inserting a vertex in the order of a graph without it. The graphs with 10 vertices take about 40 CPU minutes, and the ones with 11 vertices about 79 CPU hours. It needs the nauty library, see [Requirements](#requirements).
 
 [thinness/data.py](thinness/data.py) reads the lists, either the generated ones or the ones from Zenodo, compressed with xz or not. By default, they are read from `data/generated/`:
 
@@ -32,13 +32,18 @@ graphs_by_proper_thinness = load_graphs_by_proper_thinness(9, directory='path/to
 Removing a vertex lowers the thinness by at most one, but it can lower the proper thinness by two: `I?BvUqw]?` and `IUZurzmmo` have proper thinness 5, and removing any of their vertices leaves a graph with proper thinness 3. With 11 vertices, `JEnfnZ{}r}?`, `JEnfnZ{}rv?` and `JUZurzm}t}?` have proper thinness 6, and removing any of their vertices leaves a graph with proper thinness at most 4. They are the only such graphs with up to 11 vertices.
 
 ## Requirements
-- Python >=3.10
-- SageMath >=10.0
+- Python >=3.11, <3.15
 - pipenv
+- A C compiler
+- Only to generate the minimal graphs: the nauty library, with its headers in `/usr/include/nauty`. In Arch Linux, it's the `nauty` package.
+
+SageMath doesn't need to be installed. pipenv installs the parts of it that are used from [passagemath](https://github.com/passagemath/passagemath), which splits SageMath into packages that can be installed with pip.
 
 ## Setting up the environment
-1. Run `pipenv --site-packages install`
+1. Run `pipenv install`
 2. Run `pipenv run build` to compile the `.pyx` files
+
+Without the nauty library, `minimal_graphs/classify.pyx` doesn't compile, so the build ends with an error after compiling the rest of the files. To compile only the algorithms, run `pipenv run cythonize -i thinness/*.pyx proper_thinness/*.pyx` instead.
 
 Done! Now you can import the algorithms in any Python script in this directory and run it. For example:
 
@@ -48,9 +53,19 @@ pipenv run python example.py
 
 This should print all graphs of up to 8 vertices as [graph6 strings](https://users.cecs.anu.edu.au/~bdm/data/formats.txt) with their corresponding thinness.
 
+## Running the tests
+
+After setting up the environment, run:
+
+```bash
+pipenv run test
+```
+
+Without the nauty library, `tests/minimal_graphs/test_generate.py` fails to import `minimal_graphs.classify`, and the rest of the tests run as usual.
+
 ## Using Docker
 
-If you cannot install the dependencies for some reason (for example, Ubuntu doesn't have Sagemath 10.0 yet), you can use the provided Dockerfile to build a container with all the dependencies. You will need to have Docker and `docker-buildx` installed. In Debian/Ubuntu:
+If you cannot install the dependencies for some reason, you can use the provided Dockerfile to build a container with all of them, nauty included. You will need to have Docker and `docker-buildx` installed. In Debian/Ubuntu:
 
 ```
 sudo snap install docker
@@ -78,13 +93,3 @@ Once inside the container, run `pipenv run build` and done! You have a working e
 ```bash
 pipenv run python example.py
 ```
-
-## Common issues
-
-If you're getting the following error in Arch Linux when trying to run a python script that imports some sage library:
-
-```
-AttributeError: partially initialized module 'sage.rings.integer_ring' from '/usr/lib/python3.14/site-packages/sage/rings/integer_ring.cpython-314-x86_64-linux-gnu.so' has no attribute 'ZZ' (most likely due to a circular import)
-```
-
-, try putting `from sage import all` at the top of your script. This forces sage to initialize the whole library before running your script.
