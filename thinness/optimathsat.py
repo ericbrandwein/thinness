@@ -1,0 +1,109 @@
+"""Thinness and proper thinness with the OptiMathSAT optimization solver, on the same model as Z3.
+
+    python -m thinness.optimathsat download [--directory DIRECTORY]
+
+The model is the SMT formulation of `thinness/z3.pyx`, written as SMT-LIB 2 by Z3,
+and solved by the `optimathsat` binary. Brito's thesis found OptiMathSAT much faster
+than Z3 on this formulation.
+
+OptiMathSAT is available for research and evaluation purposes only, so it isn't
+part of the repository: `download` puts it in `tools/optimathsat`. The environment
+variable OPTIMATHSAT can point to another binary.
+"""
+import argparse
+import ctypes
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+
+from sage.graphs.graph import Graph
+
+from thinness.z3 import K_THIN_VAR_NAME, Z3ProperThinnessSolver, Z3ThinnessSolver
+
+VERSION = '1.7.3'
+URL = f'https://optimathsat.disi.unitn.it/releases/optimathsat-{VERSION}/optimathsat-{VERSION}-linux-64-bit.tar.gz'
+DEFAULT_DIRECTORY = 'tools/optimathsat'
+ENVIRONMENT_VARIABLE = 'OPTIMATHSAT'
+OPTIONS = ['-optimization=true', '-model_generation=true']
+# prctl option that sends a signal to the process when its parent dies (Linux).
+_PR_SET_PDEATHSIG = 1
+_OBJECTIVE = re.compile(rf'\({K_THIN_VAR_NAME} (\d+)\)')
+
+
+def binary_path() -> str:
+    """The path of the `optimathsat` binary."""
+    path = os.environ.get(ENVIRONMENT_VARIABLE) or os.path.join(DEFAULT_DIRECTORY, 'bin', 'optimathsat')
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            f'OptiMathSAT not found at {path}: run `python -m thinness.optimathsat download`, '
+            f'or set {ENVIRONMENT_VARIABLE} to its binary',
+        )
+    return path
+
+
+def thinness_with_optimathsat(graph: Graph) -> int:
+    """The thinness of `graph`, whose vertices must be 0, ..., n - 1."""
+    return solve_smtlib(Z3ThinnessSolver(graph.order()).smtlib(graph))
+
+
+def proper_thinness_with_optimathsat(graph: Graph) -> int:
+    """The proper thinness of `graph`, whose vertices must be 0, ..., n - 1."""
+    return solve_smtlib(Z3ProperThinnessSolver(graph.order()).smtlib(graph))
+
+
+def solve_smtlib(script: str) -> int:
+    """The minimum of the objective of `script`, as OptiMathSAT finds it.
+
+    If the process is interrupted, for example by an alarm, OptiMathSAT is killed,
+    and it is also killed if this process dies, for example killed by the time limit of
+    the experiments.
+    """
+    result = subprocess.run(
+        [binary_path(), *OPTIONS],
+        preexec_fn=_die_with_parent,
+        input=script + '(get-objectives)\n',
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = result.stdout
+    if result.returncode != 0 or '(error' in output or not output.startswith('sat'):
+        raise RuntimeError(f'OptiMathSAT failed with code {result.returncode}: {output.strip()} {result.stderr.strip()}')
+    match = _OBJECTIVE.search(output)
+    if match is None:
+        raise RuntimeError(f'OptiMathSAT found no optimum: {output.strip()}')
+    return int(match.group(1))
+
+
+def _die_with_parent():
+    ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+
+
+def download(directory: str = DEFAULT_DIRECTORY):
+    """Downloads the Linux 64-bit release of OptiMathSAT into `directory`."""
+    os.makedirs(directory, exist_ok=True)
+    with urllib.request.urlopen(URL) as response, tempfile.TemporaryFile() as archive:
+        shutil.copyfileobj(response, archive)
+        archive.seek(0)
+        with tarfile.open(fileobj=archive, mode='r:gz') as tar:
+            for member in tar.getmembers():
+                # Drop the top directory, optimathsat-<version>-linux-64-bit.
+                parts = member.name.split('/', 1)
+                if len(parts) < 2 or not parts[1]:
+                    continue
+                member.name = parts[1]
+                tar.extract(member, directory, filter='data')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('command', choices=['download'])
+    parser.add_argument('--directory', default=DEFAULT_DIRECTORY)
+    arguments = parser.parse_args()
+    download(arguments.directory)
+    print(f'OptiMathSAT {VERSION} in {arguments.directory}')

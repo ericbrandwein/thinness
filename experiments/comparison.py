@@ -6,7 +6,8 @@
     python -m experiments.comparison --summary [--output FILE]
 
 The methods are the branch and bound, the dynamic programming algorithm, the Z3
-formulation, and trying every order of the vertices as Bonomo and
+formulation solved by Z3 and by OptiMathSAT (`python -m thinness.optimathsat download`
+first), and trying every order of the vertices as Bonomo and
 de Estrada. Each one solves each graph, and each run is written as a row of the
 output CSV file.
 
@@ -58,6 +59,7 @@ from proper_thinness.branch_and_bound import calculate_proper_thinness
 from proper_thinness.dynamic_programming_64 import calculate_proper_thinness_with_dynamic_programming
 from thinness.branch_and_bound import calculate_thinness
 from thinness.dynamic_programming_64 import calculate_thinness_with_dynamic_programming
+from thinness.optimathsat import proper_thinness_with_optimathsat, thinness_with_optimathsat
 from thinness.order_enumeration import proper_thinness_by_order_enumeration, thinness_by_order_enumeration
 from thinness.z3 import Z3ProperThinnessSolver, Z3ThinnessSolver
 
@@ -66,6 +68,7 @@ PROPER_THINNESS = 'proper-thinness'
 BRANCH_AND_BOUND = 'branch-and-bound'
 DYNAMIC_PROGRAMMING = 'dynamic-programming'
 Z3 = 'z3'
+OPTIMATHSAT = 'optimathsat'
 ORDER_ENUMERATION = 'order-enumeration'
 
 OK = 'ok'
@@ -116,6 +119,14 @@ def _z3_proper_thinness(graph: Graph) -> tuple[int, dict]:
     return Z3ProperThinnessSolver(graph.order()).solve(graph).thinness, {}
 
 
+def _optimathsat_thinness(graph: Graph) -> tuple[int, dict]:
+    return thinness_with_optimathsat(graph), {}
+
+
+def _optimathsat_proper_thinness(graph: Graph) -> tuple[int, dict]:
+    return proper_thinness_with_optimathsat(graph), {}
+
+
 def _order_enumeration_thinness(graph: Graph) -> tuple[int, dict]:
     return thinness_by_order_enumeration(graph), {}
 
@@ -130,12 +141,14 @@ METHODS: dict[str, dict[str, Callable[[Graph], tuple[int, dict]]]] = {
         BRANCH_AND_BOUND: _branch_and_bound_thinness,
         DYNAMIC_PROGRAMMING: _dynamic_programming,
         Z3: _z3_thinness,
+        OPTIMATHSAT: _optimathsat_thinness,
         ORDER_ENUMERATION: _order_enumeration_thinness,
     },
     PROPER_THINNESS: {
         BRANCH_AND_BOUND: _branch_and_bound_proper_thinness,
         DYNAMIC_PROGRAMMING: _dynamic_programming_proper_thinness,
         Z3: _z3_proper_thinness,
+        OPTIMATHSAT: _optimathsat_proper_thinness,
         ORDER_ENUMERATION: _order_enumeration_proper_thinness,
     },
 }
@@ -219,7 +232,7 @@ def solve(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
 
 
 def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
-    start, cpu_start = time.perf_counter(), time.process_time()
+    start, cpu_start = time.perf_counter(), _cpu_seconds()
     alarm(time_limit)
     try:
         value, statistics = METHODS[problem][method](graph)
@@ -236,10 +249,16 @@ def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> d
         'status': status,
         'value': value,
         'seconds': time.perf_counter() - start,
-        'cpu_seconds': time.process_time() - cpu_start,
+        'cpu_seconds': _cpu_seconds() - cpu_start,
         'nodes': statistics.get('nodes', ''),
         'thinness_nodes': statistics.get('thinness_nodes', ''),
     }
+
+
+def _cpu_seconds() -> float:
+    """The CPU time of this process and of its finished children, such as the OptiMathSAT processes."""
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return time.process_time() + children.ru_utime + children.ru_stime
 
 
 def _solve_in_child(connection, problem: str, method: str, graph: Graph, time_limit: float, memory_limit_gib: float):

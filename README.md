@@ -36,6 +36,7 @@ Removing a vertex lowers the thinness by at most one, but it can lower the prope
 - pipenv
 - A C compiler
 - Only to generate the minimal graphs: the nauty library, with its headers in `/usr/include/nauty`. In Arch Linux, it's the `nauty` package.
+- Only to compare with OptiMathSAT in the experiments: the OptiMathSAT binary, which `pipenv run python -m thinness.optimathsat download` puts in `tools/optimathsat/` (Linux x86-64). It is available for research and evaluation purposes only, so it isn't part of the repository. The environment variable `OPTIMATHSAT` can point to another binary.
 
 SageMath doesn't need to be installed. pipenv installs the parts of it that are used from [passagemath](https://github.com/passagemath/passagemath), which splits SageMath into packages that can be installed with pip.
 
@@ -62,6 +63,7 @@ pipenv run test
 ```
 
 Without the nauty library, `tests/minimal_graphs/test_generate.py` fails to import `minimal_graphs.classify`, and the rest of the tests run as usual.
+Without OptiMathSAT, its tests are skipped.
 
 ## Using Docker
 

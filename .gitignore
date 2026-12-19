@@ -9,3 +9,4 @@ src/build/
 *.png
 data/generated/
 data/rome/
+tools/optimathsat/

@@ -116,9 +116,19 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
    memory long before.
 8. [ ] Cumulative variants in `experiments/optimizations.py`: add the rules one at a time,
    in the order of the article, for both problems.
-9. [ ] OptiMathSat as another method in `experiments/comparison.py`: write the same model
-   as SMT-LIB 2 (Z3's `Optimize.sexpr()` gives it) and run the `optimathsat` binary on it.
-   Check its license for research use.
+9. [x] OptiMathSat as another method in `experiments/comparison.py` (`optimathsat`, in
+   `thinness/optimathsat.py`): the Z3 model as SMT-LIB 2 (`smtlib` in `thinness/z3.pyx`,
+   from `Optimize.sexpr()`), solved by the `optimathsat` 1.7.3 binary (the latest, from
+   2021) with `-optimization=true -model_generation=true`. License: research and
+   evaluation only, no commercial use, so it is downloaded with
+   `python -m thinness.optimathsat download` into the gitignored `tools/optimathsat/`
+   and not committed. The harness's CPU time now includes the finished child processes.
+   OptiMathSAT is killed with its parent (prctl PDEATHSIG), so the harness's kill doesn't
+   leave it running. First times (2026-12-19), same model: 2x to 6x faster than Z3
+   (5x5 grid thinness 1.1 s vs Z3 not finishing in 60 s; G(14, 0.6) 1.3 s vs 8.4 s), both
+   far behind the B&B (under 0.02 s on all of these), and neither solves Q4 in 30 s.
+   Z3 ignores the alarm for minutes (153 s on a 60 s alarm, and one Q4 run ran for 20
+   minutes), so only the harness's kill at limit + 5 s stops it.
 10. [ ] Parallel slowdown check: about 30 graphs of E1, solved by every method once with 1
    job and once with 6, comparing the times of each method.
 

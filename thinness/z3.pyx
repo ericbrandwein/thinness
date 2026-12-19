@@ -43,6 +43,15 @@ class Z3ParameterSolver:
         self.solver.pop()
         return solution
 
+    def smtlib(self, graph, lower_bound=1, upper_bound=None) -> str:
+        """The model that `solve` solves, as an SMT-LIB 2 script that minimizes the number of classes."""
+        self.solver.push()
+        self._add_bounds_constraint(lower_bound, upper_bound)
+        self._add_consistency_constraints(graph)
+        script = self.solver.sexpr()
+        self.solver.pop()
+        return script
+
     def _add_classes_constraints(self):
         for partition_class in self.variables.classes.values():
             self.solver.add(partition_class > 0, partition_class <= self.variables.k_thin)
@@ -96,6 +105,9 @@ class Z3ThinnessSolver(Z3ParameterSolver):
     def solve(self, graph, lower_bound=1, upper_bound=None, partial_orders=[], partial_classes=[]):
         return super().solve(graph, lower_bound, max(1, upper_bound or graph.order() - 1), partial_orders, partial_classes)
 
+    def smtlib(self, graph, lower_bound=1, upper_bound=None) -> str:
+        return super().smtlib(graph, lower_bound, max(1, upper_bound or graph.order() - 1))
+
     def build_consistency_constraint(self, u, v, w):
         # u, v and w cannot be ordered and u, v in the same class
         return Or(
@@ -111,6 +123,9 @@ class Z3ProperThinnessSolver(Z3ParameterSolver):
 
     def solve(self, graph, lower_bound=1, upper_bound=None, partial_orders=[], partial_classes=[]):
         return super().solve(graph, lower_bound, upper_bound or graph.order() - 1, partial_orders, partial_classes)
+
+    def smtlib(self, graph, lower_bound=1, upper_bound=None) -> str:
+        return super().smtlib(graph, lower_bound, upper_bound or graph.order() - 1)
 
     def build_consistency_constraint(self, u, v, w):
         # It cannot happen that u, v in the same class and (u < v < w or w < v < u)
