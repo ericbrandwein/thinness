@@ -37,13 +37,16 @@ def search(
     int max_prefix_length,
     int max_seen_entries,
     int optimizations=DEFAULT_OPTIMIZATIONS,
-) -> tuple[int, list[int], list[int], int]:
+    statistics: dict | None = None,
+) -> tuple[int, list[int], list[int]]:
     """Search for a solution with at most `upper_bound` parts, stopping at one with at most `lower_bound`.
 
     The vertices of `graph` must be 0, ..., n-1, with n at most 64. Returns the
-    number of parts of the best solution found, or -1 if none was found, the
-    order and the part of each vertex of that solution, and the number of nodes
-    searched. `optimizations` is a combination of `Optimization` flags.
+    number of parts of the best solution found, or -1 if none was found, and the
+    order and the part of each vertex of that solution. `optimizations` is a
+    combination of `Optimization` flags. If `statistics` is given, the nodes
+    searched are added to its `'nodes'`, and its `'seen_states'` is raised to the
+    number of states stored, even if the search is interrupted.
     """
     cdef _Context ctx = _Context(graph.order(), upper_bound, max_prefix_length, max_seen_entries, optimizations)
     for u, v in graph.edge_iterator(labels=False):
@@ -56,13 +59,19 @@ def search(
     else:
         ctx.canonical_vertices = _lower_bits(ctx.n)
 
-    cdef int solution = _search(ctx, lower_bound, upper_bound)
+    cdef int solution
+    try:
+        solution = _search(ctx, lower_bound, upper_bound)
+    finally:
+        # Also when the search is interrupted, for example by an alarm.
+        if statistics is not None:
+            statistics['nodes'] = statistics.get('nodes', 0) + ctx.nodes
+            statistics['seen_states'] = max(statistics.get('seen_states', 0), ctx.seen_states.size)
 
     return (
         solution,
         [ctx.best_order[i] for i in range(ctx.n)],
         [ctx.best_partition[i] for i in range(ctx.n)],
-        ctx.nodes,
     )
 
 

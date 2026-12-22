@@ -30,6 +30,13 @@ a run that needs more is recorded as out of memory. The limit times --jobs must 
 in the memory of the machine: without a limit, the dynamic programming fills the
 memory and swap of a 16 GB laptop in under a minute.
 
+Besides the times, it records the nodes searched by the branch and bound and the most
+states its table of seen states held, also for the runs that time out, and the states
+of the dynamic programming in the column of the nodes. The peak memory is how much the
+resident memory of the process grew during the run, plus that of OptiMathSAT. The
+output has the settings of each run, and can't mix runs with different ones, except
+for the time limit and the number of jobs.
+
 Runs already in the output file are not repeated, so an interrupted experiment
 resumes where it stopped. At the end, and with --summary, it prints for each
 family, size and method how many graphs it solved and their average time, and the
@@ -47,7 +54,7 @@ import random
 import resource
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from cysignals.alarm import AlarmInterrupt, alarm, cancel_alarm
 from sage.graphs.graph import Graph
@@ -55,9 +62,10 @@ from sage.graphs.graph_generators import graphs
 from sage.misc.randstate import set_random_seed
 
 from experiments import datasets
+from experiments.measurements import PeakMemory, check_same_columns, check_same_settings, resident_memory_mib
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from proper_thinness.dynamic_programming_64 import calculate_proper_thinness_with_dynamic_programming
-from thinness.branch_and_bound import calculate_thinness
+from thinness.branch_and_bound import DEFAULT_MAX_SEEN_ENTRIES, calculate_thinness
 from thinness.dynamic_programming_64 import calculate_thinness_with_dynamic_programming
 from thinness.optimathsat import proper_thinness_with_optimathsat, thinness_with_optimathsat
 from thinness.order_enumeration import proper_thinness_by_order_enumeration, thinness_by_order_enumeration
@@ -87,68 +95,61 @@ MAX_REPETITIONS = 10
 KILL_GRACE_SECONDS = 5
 COLUMNS = [
     'problem', 'family', 'series', 'size', 'index', 'n', 'm', 'graph6',
-    'method', 'status', 'value', 'seconds', 'cpu_seconds', 'nodes', 'thinness_nodes', 'error',
+    'method', 'status', 'value', 'seconds', 'cpu_seconds', 'nodes', 'thinness_nodes',
+    'seen_states', 'thinness_seen_states', 'peak_memory_mib', 'max_seen_entries', 'memory_limit_gib', 'error',
 ]
+STATISTICS = ['nodes', 'thinness_nodes', 'seen_states', 'thinness_seen_states']
 
 
-def _branch_and_bound_thinness(graph: Graph) -> tuple[int, dict]:
-    statistics = {}
-    return calculate_thinness(graph, statistics=statistics), statistics
+def _branch_and_bound_thinness(graph: Graph, statistics: dict) -> int:
+    return calculate_thinness(graph, max_seen_entries=DEFAULT_MAX_SEEN_ENTRIES, statistics=statistics)
 
 
-def _branch_and_bound_proper_thinness(graph: Graph) -> tuple[int, dict]:
-    statistics = {}
-    return calculate_proper_thinness(graph, statistics=statistics), statistics
+def _branch_and_bound_proper_thinness(graph: Graph, statistics: dict) -> int:
+    return calculate_proper_thinness(graph, max_seen_entries=DEFAULT_MAX_SEEN_ENTRIES, statistics=statistics)
 
 
-def _dynamic_programming(graph: Graph) -> tuple[int, dict]:
-    thinness, states = calculate_thinness_with_dynamic_programming(graph, count_states=True)
-    return thinness, {'nodes': states}
+def _dynamic_programming(graph: Graph, statistics: dict) -> int:
+    thinness, statistics['nodes'] = calculate_thinness_with_dynamic_programming(graph, count_states=True)
+    return thinness
 
 
-def _dynamic_programming_proper_thinness(graph: Graph) -> tuple[int, dict]:
-    proper_thinness, states = calculate_proper_thinness_with_dynamic_programming(graph, count_states=True)
-    return proper_thinness, {'nodes': states}
+def _dynamic_programming_proper_thinness(graph: Graph, statistics: dict) -> int:
+    proper_thinness, statistics['nodes'] = calculate_proper_thinness_with_dynamic_programming(graph, count_states=True)
+    return proper_thinness
 
 
-def _z3_thinness(graph: Graph) -> tuple[int, dict]:
-    return Z3ThinnessSolver(graph.order()).solve(graph).thinness, {}
+def _z3_thinness(graph: Graph, statistics: dict) -> int:
+    return Z3ThinnessSolver(graph.order()).solve(graph).thinness
 
 
-def _z3_proper_thinness(graph: Graph) -> tuple[int, dict]:
-    return Z3ProperThinnessSolver(graph.order()).solve(graph).thinness, {}
+def _z3_proper_thinness(graph: Graph, statistics: dict) -> int:
+    return Z3ProperThinnessSolver(graph.order()).solve(graph).thinness
 
 
-def _optimathsat_thinness(graph: Graph) -> tuple[int, dict]:
-    return thinness_with_optimathsat(graph), {}
+def _order_enumeration_thinness(graph: Graph, statistics: dict) -> int:
+    return thinness_by_order_enumeration(graph)
 
 
-def _optimathsat_proper_thinness(graph: Graph) -> tuple[int, dict]:
-    return proper_thinness_with_optimathsat(graph), {}
+def _order_enumeration_proper_thinness(graph: Graph, statistics: dict) -> int:
+    return proper_thinness_by_order_enumeration(graph)
 
 
-def _order_enumeration_thinness(graph: Graph) -> tuple[int, dict]:
-    return thinness_by_order_enumeration(graph), {}
-
-
-def _order_enumeration_proper_thinness(graph: Graph) -> tuple[int, dict]:
-    return proper_thinness_by_order_enumeration(graph), {}
-
-
-# Each method takes a graph with vertices 0, ..., n-1, and returns the value and the statistics of the search.
-METHODS: dict[str, dict[str, Callable[[Graph], tuple[int, dict]]]] = {
+# Each method takes a graph with vertices 0, ..., n-1, and returns the value. It writes the statistics of
+# the search in the dictionary, even if it is interrupted, except for the states of the dynamic programming.
+METHODS: dict[str, dict[str, Callable[[Graph, dict], int]]] = {
     THINNESS: {
         BRANCH_AND_BOUND: _branch_and_bound_thinness,
         DYNAMIC_PROGRAMMING: _dynamic_programming,
         Z3: _z3_thinness,
-        OPTIMATHSAT: _optimathsat_thinness,
+        OPTIMATHSAT: thinness_with_optimathsat,
         ORDER_ENUMERATION: _order_enumeration_thinness,
     },
     PROPER_THINNESS: {
         BRANCH_AND_BOUND: _branch_and_bound_proper_thinness,
         DYNAMIC_PROGRAMMING: _dynamic_programming_proper_thinness,
         Z3: _z3_proper_thinness,
-        OPTIMATHSAT: _optimathsat_proper_thinness,
+        OPTIMATHSAT: proper_thinness_with_optimathsat,
         ORDER_ENUMERATION: _order_enumeration_proper_thinness,
     },
 }
@@ -232,16 +233,17 @@ def solve(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
 
 
 def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
+    value = ''
+    statistics = {}
+    memory = PeakMemory()
     start, cpu_start = time.perf_counter(), _cpu_seconds()
     alarm(time_limit)
     try:
-        value, statistics = METHODS[problem][method](graph)
+        value = METHODS[problem][method](graph, statistics)
         status = OK
     except AlarmInterrupt:
-        value, statistics = '', {}
         status = TIMEOUT
     except MemoryError:
-        value, statistics = '', {}
         status = MEMORY
     finally:
         cancel_alarm()
@@ -250,8 +252,8 @@ def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> d
         'value': value,
         'seconds': time.perf_counter() - start,
         'cpu_seconds': _cpu_seconds() - cpu_start,
-        'nodes': statistics.get('nodes', ''),
-        'thinness_nodes': statistics.get('thinness_nodes', ''),
+        'peak_memory_mib': round(memory.growth_mib() + statistics.get('solver_memory_mib', 0), 1),
+        **{name: statistics.get(name, '') for name in STATISTICS},
     }
 
 
@@ -263,6 +265,8 @@ def _cpu_seconds() -> float:
 
 def _solve_in_child(connection, problem: str, method: str, graph: Graph, time_limit: float, memory_limit_gib: float):
     _limit_memory(memory_limit_gib)
+    # Z3 crashes when it runs out of memory. Without this, the crash handler runs gdb and writes a log.
+    os.environ['CYSIGNALS_CRASH_QUIET'] = 'yes'
     try:
         result = solve(problem, method, graph, time_limit)
     except Exception as error:
@@ -285,6 +289,7 @@ class _RunningProcess:
     process: multiprocessing.Process
     connection: multiprocessing.connection.Connection
     start: float
+    start_memory_mib: float
 
 
 def run(
@@ -299,7 +304,9 @@ def run(
     output: str,
     memory_limit_gib: float = DEFAULT_MEMORY_LIMIT_GIB,
 ):
+    check_same_columns(output, COLUMNS)
     rows = _read_rows(output)
+    check_same_settings(output, rows, {'max_seen_entries': DEFAULT_MAX_SEEN_ENTRIES, 'memory_limit_gib': memory_limit_gib})
     done = {_row_key(row) for row in rows}
     # The smallest size at which each method timed out or ran out of memory on each series of random graphs.
     timed_out_at = {}
@@ -316,32 +323,63 @@ def run(
     pending = collections.deque(run for run in pending if run.key() not in done)
     print(f'{len(pending)} runs to do', flush=True)
 
-    context = multiprocessing.get_context('fork')
-    running: list[_RunningProcess] = []
     is_new_file = not os.path.exists(output)
     with open(output, 'a', newline='') as file:
         writer = csv.DictWriter(file, COLUMNS)
         if is_new_file:
             writer.writeheader()
 
+        def skip(run: Run) -> bool:
+            return run.case.family == RANDOM and run.case.size > timed_out_at.get(run.series_key(), math.inf)
+
         def finish(run: Run, result: dict):
             row = _row(run, result)
+            row['memory_limit_gib'] = memory_limit_gib
+            if run.method == BRANCH_AND_BOUND:
+                row['max_seen_entries'] = DEFAULT_MAX_SEEN_ENTRIES
             _record_timeout(timed_out_at, row)
             writer.writerow(row)
             file.flush()
-            seconds = f" {result['seconds']:.3f}s" if 'seconds' in result else ''
-            nodes = f" {result['nodes']} nodes" if result.get('nodes', '') != '' else ''
-            error = f" {result['error']}" if 'error' in result else ''
-            print(
-                f"{run.problem} {run.case.family} {run.case.series} {run.case.size} #{run.case.index} {run.method}: "
-                f"{result['status']} {result.get('value', '')}{seconds}{nodes}{error}",
-                flush=True,
-            )
+            print_result(run, result)
 
-        while pending or running:
+        execute(pending, time_limit, jobs, memory_limit_gib, finish, skip)
+    summarize(output)
+
+
+def print_result(run: Run, result: dict):
+    seconds = f" {result['seconds']:.3f}s" if 'seconds' in result else ''
+    nodes = f" {result['nodes']} nodes" if result.get('nodes', '') != '' else ''
+    error = f" {result['error']}" if 'error' in result else ''
+    print(
+        f"{run.problem} {run.case.family} {run.case.series} {run.case.size} #{run.case.index} {run.method}: "
+        f"{result['status']} {result.get('value', '')}{seconds}{nodes}{error}",
+        flush=True,
+    )
+
+
+def execute(
+    runs: Iterable[Run],
+    time_limit: float,
+    jobs: int,
+    memory_limit_gib: float,
+    finish: Callable[[Run, dict], None],
+    skip: Callable[[Run], bool] | None = None,
+    stop: Callable[[], bool] | None = None,
+):
+    """Does the runs in order, `jobs` at a time, each in its own process, and calls `finish` with each result.
+
+    A run for which `skip` is true when its turn comes is finished as skipped. Once
+    `stop` is true, the runs still going are killed without calling `finish`, and the
+    rest aren't done.
+    """
+    pending = collections.deque(runs)
+    context = multiprocessing.get_context('fork')
+    running: list[_RunningProcess] = []
+    try:
+        while (pending or running) and not (stop and stop()):
             while pending and len(running) < jobs:
                 next_run = pending.popleft()
-                if next_run.case.family == RANDOM and next_run.case.size > timed_out_at.get(next_run.series_key(), math.inf):
+                if skip and skip(next_run):
                     finish(next_run, {'status': SKIPPED})
                     continue
                 receiving, sending = context.Pipe(duplex=False)
@@ -351,7 +389,7 @@ def run(
                 )
                 process.start()
                 sending.close()
-                running.append(_RunningProcess(next_run, process, receiving, time.perf_counter()))
+                running.append(_RunningProcess(next_run, process, receiving, time.perf_counter(), resident_memory_mib(pid=process.pid) or 0))
             if not running:
                 continue
 
@@ -363,12 +401,18 @@ def run(
                     try:
                         result = running_process.connection.recv()
                     except EOFError:
-                        result = {'status': ERROR, 'error': 'the process exited without a result'}
+                        running_process.process.join()
+                        result = {'status': ERROR, 'error': f'the process exited with code {running_process.process.exitcode}'}
                 elif not running_process.process.is_alive():
                     result = {'status': ERROR, 'error': f'the process exited with code {running_process.process.exitcode}'}
                 elif time.perf_counter() - running_process.start > time_limit + KILL_GRACE_SECONDS:
+                    peak_memory_mib = resident_memory_mib('VmHWM', running_process.process.pid) or 0
                     running_process.process.kill()
-                    result = {'status': TIMEOUT, 'seconds': time.perf_counter() - running_process.start}
+                    result = {
+                        'status': TIMEOUT,
+                        'seconds': time.perf_counter() - running_process.start,
+                        'peak_memory_mib': round(max(peak_memory_mib - running_process.start_memory_mib, 0), 1),
+                    }
                 if result is None:
                     still_running.append(running_process)
                 else:
@@ -376,7 +420,11 @@ def run(
                     running_process.connection.close()
                     finish(running_process.run, result)
             running = still_running
-    summarize(output)
+    finally:
+        for running_process in running:
+            running_process.process.kill()
+            running_process.process.join()
+            running_process.connection.close()
 
 
 def _record_timeout(timed_out_at: dict, row: dict):

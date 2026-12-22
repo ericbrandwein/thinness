@@ -37,7 +37,7 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 
 ### E0. Setup (RR §4.1)
 - Machine, passagemath version, single-threaded runs, time limit, seen-state parameters
-  (`max_prefix_length`, `max_seen_entries = 10^6`).
+  (`max_prefix_length`, `max_seen_entries` = 16 million), memory limit per run.
 - A table of variants as in RR's Table 1, naming each `Optimization` flag after its lemma
   in the article.
 - Time limit: 60 s per graph and method (decided 2026-12-19). RR uses 10 minutes, but on
@@ -48,7 +48,7 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
   times out. RR used 1000 instances per n; we use 50 per (n, p) (see the decisions below).
 - Plots as in RR: average time against density (log scale, one curve per method), box
   plots at the largest n, and time against n for each density.
-- Thinness: B&B, DP, Z3, Bonomo–de Estrada. Proper thinness: B&B, DP, Z3, Bonomo–de Estrada.
+- Both problems: B&B, DP, Z3, OptiMathSat, Bonomo–de Estrada.
 - For a fair comparison, both DPs are in Cython like the B&B (code tasks 6 and 7). Report
   the states of the DPs and the nodes of the B&B next to the times, as they don't depend
   on the implementation.
@@ -101,7 +101,14 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 2. [x] Bonomo–de Estrada over all orders: `thinness/order_enumeration.pyx`.
 3. [ ] Best solution found when the time limit stops the search (E5): today the alarm
    loses it.
-4. [ ] Statistics: number of stored seen states (E4), peak memory.
+4. [x] Statistics: number of stored seen states (E4), peak memory. Both scripts have the
+   columns `seen_states`, `thinness_seen_states` (the search of the thinness inside proper
+   thinness), `peak_memory_mib` (growth of the resident memory during the run, plus that of
+   OptiMathSat) and `max_seen_entries`, and `comparison.py` also `memory_limit_gib`. The
+   nodes and states are now recorded for the timeouts too. A file can't mix runs with
+   different `max_seen_entries` or `memory_limit_gib`. The two E2 files got the new
+   columns, with only the cap filled in (1 and 16 million): their runs didn't measure the
+   rest. `max_seen_entries` now also applies to the thinness search of proper thinness.
 5. [ ] Datasets: Rome graphs done (`python -m experiments.datasets rome`). TreewidthLIB and
    VSPLIB if we want direct overlap with RR.
 6. [x] Proper thinness DP (`proper_thinness/dynamic_programming_64.pyx`) (`sec:dp-proper-thinness` in `dp.tex`, theorem
@@ -130,7 +137,21 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
    Z3 ignores the alarm for minutes (153 s on a 60 s alarm, and one Q4 run ran for 20
    minutes), so only the harness's kill at limit + 5 s stops it.
 10. [ ] Parallel slowdown check: about 30 graphs of E1, solved by every method once with 1
-   job and once with 6, comparing the times of each method.
+   job and once with 6, comparing the times of each method. Script written:
+   `experiments/slowdown.py` (calibration picks, for each method, the E1 graphs it solves
+   alone in 0.5 to 20 s; then each one alone and with 6 jobs, with copies keeping all jobs
+   busy). To run, with 1.5 GiB per job so that 6 jobs fit in the free memory (use the same
+   `--memory-limit` for E1 with 6 jobs):
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=11G -p MemorySwapMax=0 pipenv run python -m experiments.slowdown --memory-limit 1.5`.
+   A short trial with 3 jobs already slowed most methods by 1.15x to 1.35x, the CPU time
+   as much as the wall time.
+
+11. [ ] More families in `experiments/comparison.py` (E3): Brito's instances (grids,
+   complements of nK2, Mycielski graphs) and the named graphs and families of known
+   thinness. Today it only has the random and the Rome graphs.
+12. [ ] Plots and LaTeX tables from the CSV files (E1, E2, E3). Nothing generates them yet.
+13. [ ] Bound quality script (E5): vertex separation against thinness, thinness and the
+   heuristic bound against proper thinness.
 
 ## Article work the write-up depends on
 - [ ] Intro TODO in `main.tex`: the formulation is Brito's and the code is ours, so say
@@ -198,7 +219,7 @@ graphs solved.
   of the theorem with k = thin(G). It keeps every expanded type in the B&B's seen-state
   table, which is enough because a type is first expanded with the fewest classes
   without suffix neighbors. Same values as the B&B on 1000 random graphs with up to 11
-  vertices; 10^4 times faster than the Python DP and 100 times fewer states (n = 18,
+  vertices; 10^4 times faster than the Python DP and 500 times fewer states (n = 18,
   p = 0.5: 0.014 s against 156 s). The article should describe the DP this way.
 - Memory limit of 2 GiB per run (`--memory-limit` of `experiments/comparison.py`, status
   `memory`). Without it, three DP runs in parallel filled the 16 GB of RAM and the swap
@@ -227,7 +248,9 @@ graphs solved.
   limit), using at most 765 MB. The crown with 18 vertices still times out and reached
   2.1 GB in 30 s. A full table of 16 million proper thinness states takes an estimated
   4 to 5 GB, more with over 64 vertices. So parallel runs need the harness's memory
-  limit; when the table can't grow, it behaves as full and the search goes on. The
+  limit; when the table can't grow, it behaves as full and the search goes on (tested:
+  with 0.3 GiB, Q5 searches as many nodes per second as with an equal cap, since the table
+  no longer retries the failed allocation, which made it 2 to 8 times slower). The
   article must state the cap. The first E2 run and the Rome estimate used 1 million.
 - Strong Greedy Placement (proper thinness `GREEDY_EXISTING_PART`) stays for now: without
   it, proper thinness is 13% to 24% faster on hypercubes and random graphs but solves no
@@ -256,7 +279,8 @@ files.
   (10 TO), THINNESS_LOWER_BOUND 2.4x, GREEDY_EXISTING_PART 1.30x (7 TO; 56x on cographs,
   0.78x to 0.89x on hypercubes, random, 3-regular and grids), SYMMETRY 1.17x,
   NEW_PART_ONLY_IF_NEEDED 1.06x, GREEDY_NEW_PART 1.05x, PART_DOMINANCE 1.04x,
-  COMPONENTS 1.00x, none 40x (36 TO).
+  COMPONENTS 1.00x, none 40x (36 TO). The TO counts include the larger graphs skipped
+  after a timeout, and those the default doesn't solve either.
 - [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
   OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
   methods that didn't change since can stay.
@@ -264,10 +288,9 @@ files.
   default; it only matters for planning, not for the article.
 
 ## Order of work
-1. Both DPs in Cython (code tasks 6 and 7).
-2. OptiMathSat (code task 9).
-3. Best solution on timeout and statistics (code tasks 3 and 4).
-4. Parallel slowdown check (code task 10), to decide the jobs of E1.
-5. Run E1 and E2, then the Rome graphs.
-
-Z3 and Bonomo–de Estrada don't change anymore, so their E1 runs could start before step 1.
+1. [x] Both DPs in Cython, OptiMathSat, E2, statistics (code tasks 4, 6, 7 and 9).
+2. Run the parallel slowdown check (code task 10), to decide the jobs of E1.
+3. Run E1, then the Rome graphs. Before the proper thinness ones, decide on Strong Greedy
+   Placement with a Rome sample without it.
+4. Meanwhile, without running anything heavy next to them: cumulative variants (8), more
+   families (11), plots and tables (12). Then E5 (3 and 13).

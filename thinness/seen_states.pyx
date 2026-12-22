@@ -20,7 +20,9 @@ cdef class SeenStates:
     starts in `keys`, so that the memory doesn't depend on the maximum number
     of parts. Hashes are never 0, so that 0 marks an empty slot.
 
-    Once it has `max_size` states, no more are added.
+    Once it has `max_size` states, no more are added. If there is no memory for
+    more states before that, `max_size` is lowered to the states it has, as trying
+    to get the memory again for each new state is slow.
     """
 
     def __cinit__(self, size_t words, int max_parts, size_t max_size, int sets_per_part=1):
@@ -155,9 +157,11 @@ cdef class SeenStates:
         if self.size >= self.max_size:
             return False
         if self.keys_used + key_words > self.keys_capacity and not self._grow_keys():
+            self.max_size = self.size
             return False
         if 2 * (self.size + 1) > self.capacity:
             if not self._grow():
+                self.max_size = self.size
                 return False
             slot = self._find_slot(hash, self.key, key_words)
         slot[0] = hash

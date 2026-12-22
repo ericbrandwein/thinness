@@ -11,6 +11,7 @@ part of the repository: `download` puts it in `tools/optimathsat`. The environme
 variable OPTIMATHSAT can point to another binary.
 """
 import argparse
+import contextlib
 import ctypes
 import os
 import re
@@ -32,6 +33,8 @@ ENVIRONMENT_VARIABLE = 'OPTIMATHSAT'
 OPTIONS = ['-optimization=true', '-model_generation=true']
 # prctl option that sends a signal to the process when its parent dies (Linux).
 _PR_SET_PDEATHSIG = 1
+# What OptiMathSAT is told to print after the objective.
+_END = 'end of the objectives'
 _OBJECTIVE = re.compile(rf'\({K_THIN_VAR_NAME} (\d+)\)')
 
 
@@ -46,38 +49,65 @@ def binary_path() -> str:
     return path
 
 
-def thinness_with_optimathsat(graph: Graph) -> int:
-    """The thinness of `graph`, whose vertices must be 0, ..., n - 1."""
-    return solve_smtlib(Z3ThinnessSolver(graph.order()).smtlib(graph))
+def thinness_with_optimathsat(graph: Graph, statistics: dict | None = None) -> int:
+    """The thinness of `graph`, whose vertices must be 0, ..., n - 1. For `statistics`, see `solve_smtlib`."""
+    return solve_smtlib(Z3ThinnessSolver(graph.order()).smtlib(graph), statistics)
 
 
-def proper_thinness_with_optimathsat(graph: Graph) -> int:
-    """The proper thinness of `graph`, whose vertices must be 0, ..., n - 1."""
-    return solve_smtlib(Z3ProperThinnessSolver(graph.order()).smtlib(graph))
+def proper_thinness_with_optimathsat(graph: Graph, statistics: dict | None = None) -> int:
+    """The proper thinness of `graph`, whose vertices must be 0, ..., n - 1. For `statistics`, see `solve_smtlib`."""
+    return solve_smtlib(Z3ProperThinnessSolver(graph.order()).smtlib(graph), statistics)
 
 
-def solve_smtlib(script: str) -> int:
+def solve_smtlib(script: str, statistics: dict | None = None) -> int:
     """The minimum of the objective of `script`, as OptiMathSAT finds it.
 
     If the process is interrupted, for example by an alarm, OptiMathSAT is killed,
     and it is also killed if this process dies, for example killed by the time limit of
     the experiments.
+
+    If `statistics` is given, its `'solver_memory_mib'` is set to the peak resident
+    memory of OptiMathSAT, even if it is interrupted.
     """
-    result = subprocess.run(
+    output = ''
+    finished = False
+    with subprocess.Popen(
         [binary_path(), *OPTIONS],
         preexec_fn=_die_with_parent,
-        input=script + '(get-objectives)\n',
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
-        check=False,
-    )
-    output = result.stdout
-    if result.returncode != 0 or '(error' in output or not output.startswith('sat'):
-        raise RuntimeError(f'OptiMathSAT failed with code {result.returncode}: {output.strip()} {result.stderr.strip()}')
+    ) as process:
+        try:
+            with contextlib.suppress(BrokenPipeError):
+                process.stdin.write(f'{script}(get-objectives)\n(echo "{_END}")\n')
+                process.stdin.flush()
+            for line in process.stdout:
+                if line.strip().strip('"') == _END:
+                    finished = True
+                    break
+                output += line
+        finally:
+            # It is still running, waiting for more input, so its peak memory can be read.
+            if statistics is not None:
+                statistics['solver_memory_mib'] = _peak_memory_mib(process.pid)
+            process.kill()
+            # Closing it writes what an interrupted write left, which nobody reads now.
+            with contextlib.suppress(BrokenPipeError):
+                process.stdin.close()
+    if not finished or '(error' in output or not output.startswith('sat'):
+        raise RuntimeError(f'OptiMathSAT failed with code {process.returncode}: {output.strip()}')
     match = _OBJECTIVE.search(output)
     if match is None:
         raise RuntimeError(f'OptiMathSAT found no optimum: {output.strip()}')
     return int(match.group(1))
+
+
+def _peak_memory_mib(pid: int) -> float:
+    """The peak resident memory of a process, or 0 if it has already finished."""
+    with open(f'/proc/{pid}/status') as status:
+        return next((int(line.split()[1]) / 1024 for line in status if line.startswith('VmHWM:')), 0)
 
 
 def _die_with_parent():

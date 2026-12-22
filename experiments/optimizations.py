@@ -21,7 +21,10 @@ a tenth of a second are repeated, and the shortest time is recorded.
 
 Besides the time, it records the nodes searched by the branch and bound, which
 don't depend on the machine. For proper thinness, those searched to compute the
-thinness as a lower bound are in a separate column.
+thinness as a lower bound are in a separate column. It also records the most states
+that the tables of seen states held, and how much the resident memory of the process
+grew during the run. The nodes and the states are also recorded for the runs that time
+out. All the runs in the output file must have the same --max-seen-entries.
 
 At the end, and with --summary, it prints for each configuration how much slower
 it is than the one with the default optimizations, and how many more nodes it searches,
@@ -45,10 +48,11 @@ from sage.graphs.graph_generators import graphs
 from sage.misc.prandom import randint, random
 from sage.misc.randstate import set_random_seed
 
+from experiments.measurements import PeakMemory, check_same_columns, check_same_settings
 from proper_thinness import optimizations as proper_thinness_optimizations
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from thinness import optimizations as thinness_optimizations
-from thinness.branch_and_bound import calculate_thinness
+from thinness.branch_and_bound import DEFAULT_MAX_SEEN_ENTRIES, calculate_thinness
 
 THINNESS = 'thinness'
 PROPER_THINNESS = 'proper-thinness'
@@ -70,7 +74,9 @@ MIN_SECONDS_FOR_RATIOS = 0.01
 COLUMNS = [
     'problem', 'family', 'series', 'size', 'index', 'n', 'm', 'graph6',
     'configuration', 'status', 'value', 'seconds', 'cpu_seconds', 'nodes', 'thinness_nodes',
+    'seen_states', 'thinness_seen_states', 'peak_memory_mib', 'max_seen_entries',
 ]
+STATISTICS = ['nodes', 'thinness_nodes', 'seen_states', 'thinness_seen_states']
 
 
 @dataclasses.dataclass
@@ -196,8 +202,8 @@ def configurations(problem: str) -> list[tuple[str, int]]:
     )
 
 
-def solve(problem: str, graph: Graph, optimizations: int, time_limit: float, max_seen_entries: int | None) -> dict:
-    """The status, the value found, the seconds and CPU seconds taken, and the nodes searched.
+def solve(problem: str, graph: Graph, optimizations: int, time_limit: float, max_seen_entries: int) -> dict:
+    """The status, the value found, the seconds and CPU seconds taken, the peak memory, and the statistics of the search.
 
     A run shorter than MIN_MEASURED_SECONDS is repeated, and the shortest is kept.
     The search is deterministic, so the value and the nodes are the same every time.
@@ -214,15 +220,15 @@ def solve(problem: str, graph: Graph, optimizations: int, time_limit: float, max
     return result
 
 
-def _solve_once(problem: str, graph: Graph, optimizations: int, time_limit: float, max_seen_entries: int | None) -> dict:
+def _solve_once(problem: str, graph: Graph, optimizations: int, time_limit: float, max_seen_entries: int) -> dict:
     statistics = {}
-    keyword_arguments = {'optimizations': optimizations, 'statistics': statistics}
-    if max_seen_entries is not None:
-        keyword_arguments['max_seen_entries'] = max_seen_entries
+    memory = PeakMemory()
     start, cpu_start = time.perf_counter(), time.process_time()
     alarm(time_limit)
     try:
-        value = SOLVERS[problem](graph, **keyword_arguments)
+        value = SOLVERS[problem](
+            graph, max_seen_entries=max_seen_entries, optimizations=optimizations, statistics=statistics,
+        )
         status = OK
     except AlarmInterrupt:
         value = ''
@@ -234,9 +240,8 @@ def _solve_once(problem: str, graph: Graph, optimizations: int, time_limit: floa
         'value': value,
         'seconds': time.perf_counter() - start,
         'cpu_seconds': time.process_time() - cpu_start,
-        # The counts are lost when the search is stopped.
-        'nodes': statistics.get('nodes', '') if status == OK else '',
-        'thinness_nodes': statistics.get('thinness_nodes', '') if status == OK else '',
+        'peak_memory_mib': round(memory.growth_mib(), 1),
+        **{name: statistics.get(name, '') for name in STATISTICS},
     }
 
 
@@ -246,8 +251,10 @@ def warm_up(problem: str):
         SOLVERS[problem](graphs.PetersenGraph(), optimizations=optimizations)
 
 
-def run(problems: list[str], families: list[str], time_limit: float, max_seen_entries: int | None, output: str):
+def run(problems: list[str], families: list[str], time_limit: float, max_seen_entries: int, output: str):
+    check_same_columns(output, COLUMNS)
     rows = _read_rows(output)
+    check_same_settings(output, rows, {'max_seen_entries': max_seen_entries})
     done = {_run_key(row) for row in rows}
     # The smallest size at which each configuration timed out on each series.
     timed_out_at = {}
@@ -287,6 +294,7 @@ def run(problems: list[str], families: list[str], time_limit: float, max_seen_en
                         'm': case.graph.size(),
                         'graph6': case.graph.graph6_string(),
                         'configuration': name,
+                        'max_seen_entries': max_seen_entries,
                         **result,
                     })
                     file.flush()
@@ -393,7 +401,7 @@ if __name__ == '__main__':
     parser.add_argument('--problems', nargs='+', choices=list(SOLVERS), default=list(SOLVERS))
     parser.add_argument('--families', nargs='+', choices=list(FAMILIES), default=list(FAMILIES))
     parser.add_argument('--time-limit', type=float, default=DEFAULT_TIME_LIMIT)
-    parser.add_argument('--max-seen-entries', type=int)
+    parser.add_argument('--max-seen-entries', type=int, default=DEFAULT_MAX_SEEN_ENTRIES)
     parser.add_argument('--output', default=DEFAULT_OUTPUT)
     parser.add_argument('--summary', action='store_true', help='only print the summary of the output file')
     arguments = parser.parse_args()

@@ -40,12 +40,16 @@ def calculate_proper_thinness(
     """`optimizations` is the combination of `Optimization` flags to use, all of them by default.
 
     If `statistics` is given, its `'nodes'` is set to the number of nodes the
-    branch and bound searched, and its `'thinness_nodes'` to those searched to
-    compute the thinness, with `Optimization.THINNESS_LOWER_BOUND`.
+    branch and bound searched, and its `'seen_states'` to the most states that the
+    table of seen states held, over the components. Its `'thinness_nodes'` and
+    `'thinness_seen_states'` are the same for the search of the thinness, with
+    `Optimization.THINNESS_LOWER_BOUND`. All are set even if the search is interrupted.
     """
     if statistics is not None:
         statistics['nodes'] = 0
+        statistics['seen_states'] = 0
         statistics['thinness_nodes'] = 0
+        statistics['thinness_seen_states'] = 0
     if optimizations & Optimization.COMPONENTS:
         # Largest first, as they are the most likely to have the largest proper thinness.
         components = [
@@ -126,19 +130,31 @@ def calculate_proper_thinness_of_connected_graph(
     search doesn't find a better one. The order of the thinness solution is one
     of the orders the heuristic tries. Without `Optimization.COMPONENTS`, the
     graph doesn't need to be connected. If `statistics` is given, the nodes
-    searched are added to its `'nodes'`, and those searched to compute the
-    thinness to its `'thinness_nodes'`.
+    searched are added to its `'nodes'` and its `'seen_states'` is raised to the
+    number of states stored, and the same with `'thinness_nodes'` and
+    `'thinness_seen_states'` for the search of the thinness.
     """
     extra_orders = []
     if optimizations & Optimization.THINNESS_LOWER_BOUND:
         thinness_statistics = {}
         # Only a thinness above `lower_bound` raises it, so the thinness search can
         # stop at a solution with at most `lower_bound` parts.
-        thinness_solution = calculate_thinness(
-            graph, lower_bound=lower_bound, certificate=True, statistics=thinness_statistics,
-        )
-        if statistics is not None:
-            statistics['thinness_nodes'] = statistics.get('thinness_nodes', 0) + thinness_statistics['nodes']
+        try:
+            thinness_solution = calculate_thinness(
+                graph,
+                lower_bound=lower_bound,
+                certificate=True,
+                max_seen_entries=max_seen_entries,
+                statistics=thinness_statistics,
+            )
+        finally:
+            if statistics is not None:
+                statistics['thinness_nodes'] = (
+                    statistics.get('thinness_nodes', 0) + thinness_statistics.get('nodes', 0)
+                )
+                statistics['thinness_seen_states'] = max(
+                    statistics.get('thinness_seen_states', 0), thinness_statistics.get('seen_states', 0),
+                )
         lower_bound = max(lower_bound, thinness_solution.thinness)
         extra_orders.append(thinness_solution.order)
     if optimizations & Optimization.HEURISTIC_UPPER_BOUND:
@@ -157,16 +173,15 @@ def calculate_proper_thinness_of_connected_graph(
         if graph.order() <= MAX_VERTICES_FOR_WORDS
         else _search_with_bitsets
     )
-    branch_and_bound_proper_thinness, best_order, best_partition, nodes = search(
+    branch_and_bound_proper_thinness, best_order, best_partition = search(
         graph,
         lower_bound,
         upper_bound - 1,
         max_prefix_length,
         max_seen_entries,
         optimizations,
+        statistics,
     )
-    if statistics is not None:
-        statistics['nodes'] = statistics.get('nodes', 0) + nodes
 
     cdef int proper_thinness = branch_and_bound_proper_thinness if branch_and_bound_proper_thinness != -1 else upper_bound
     cdef list partition
@@ -188,10 +203,28 @@ def _search_with_bitsets(
     int max_prefix_length,
     int max_seen_entries,
     int optimizations=ALL_OPTIMIZATIONS,
-) -> tuple[int, list[int], list[int], int]:
+    statistics: dict | None = None,
+) -> tuple[int, list[int], list[int]]:
     """Same as `branch_and_bound_64.search`, for graphs of any size."""
     cdef _Context ctx = _Context(graph, upper_bound, max_prefix_length, max_seen_entries, optimizations)
 
+    cdef int solution
+    try:
+        solution = _search(ctx, lower_bound, upper_bound)
+    finally:
+        # Also when the search is interrupted, for example by an alarm.
+        if statistics is not None:
+            statistics['nodes'] = statistics.get('nodes', 0) + ctx.nodes
+            statistics['seen_states'] = max(statistics.get('seen_states', 0), ctx.seen_states.size)
+
+    return (
+        solution,
+        [ctx.best_order[i] for i in range(ctx.n)],
+        [ctx.best_partition[i] for i in range(ctx.n)],
+    )
+
+
+cdef int _search(_Context ctx, int lower_bound, int upper_bound) except -2:
     sig_on()
     cdef int solution = _branch_and_bound(
         ctx,
@@ -201,13 +234,7 @@ def _search_with_bitsets(
         upper_bound=upper_bound,
     )
     sig_off()
-
-    return (
-        solution,
-        [ctx.best_order[i] for i in range(ctx.n)],
-        [ctx.best_partition[i] for i in range(ctx.n)],
-        ctx.nodes,
-    )
+    return solution
 
 
 cdef class _Context:
