@@ -153,6 +153,10 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 13. [ ] Bound quality script (E5): vertex separation against thinness, thinness and the
    heuristic bound against proper thinness.
 
+14. [x] The B&B without one rule on the Rome graphs: `comparison.py` has the methods
+   `branch-and-bound-without-<RULE>`, which only run when `--methods` names them,
+   `--rome-max-size`, and a summary that compares them with the default on the same graphs.
+
 ## Article work the write-up depends on
 - [ ] Intro TODO in `main.tex`: the formulation is Brito's and the code is ours, so say
   that we reimplemented the SMT formulation of his thesis with the Z3 Python API.
@@ -290,7 +294,10 @@ files.
 ## Order of work
 1. [x] Both DPs in Cython, OptiMathSat, E2, statistics (code tasks 4, 6, 7 and 9).
 2. Run the parallel slowdown check (code task 10), to decide the jobs of E1.
-3. Run E1, then the Rome graphs. Before the proper thinness ones, decide on Strong Greedy
-   Placement with a Rome sample without it.
-4. Meanwhile, without running anything heavy next to them: cumulative variants (8), more
+3. Run the Rome sample to decide on Strong Greedy Placement (code task 14): 10 graphs of
+   each size from 10 to 50 vertices, about an hour. Not at the same time as the slowdown
+   check.
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=11G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --problems proper-thinness --methods branch-and-bound branch-and-bound-without-GREEDY_EXISTING_PART --families rome --rome-per-size 10 --rome-max-size 50 --memory-limit 1.5 --jobs 6 --output experiments/strong-greedy-placement.csv`
+4. Run E1, then the Rome graphs.
+5. Meanwhile, without running anything heavy next to them: cumulative variants (8), more
    families (11), plots and tables (12). Then E5 (3 and 13).

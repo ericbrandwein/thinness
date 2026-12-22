@@ -1,0 +1,34 @@
+import unittest
+
+from sage.graphs.graph_generators import graphs
+
+from experiments.comparison import BRANCH_AND_BOUND, METHODS, PROPER_THINNESS, THINNESS, VARIANTS
+from proper_thinness.branch_and_bound import calculate_proper_thinness
+from proper_thinness.optimizations import DEFAULT_OPTIMIZATIONS, Optimization
+
+
+class TestVariants(unittest.TestCase):
+    def test_variants_only_run_when_asked(self):
+        for problem in METHODS:
+            self.assertFalse(METHODS[problem].keys() & VARIANTS[problem].keys())
+
+    def test_only_the_default_optimizations_have_variants(self):
+        self.assertIn(f'{BRANCH_AND_BOUND}-without-SEEN_STATES', VARIANTS[THINNESS])
+        self.assertNotIn(f'{BRANCH_AND_BOUND}-without-VERTEX_SEPARATION_BOUND', VARIANTS[THINNESS])
+
+    def test_same_value_as_the_default(self):
+        graph = graphs.Grid2dGraph(3, 4).relabel(inplace=False)
+        for problem in METHODS:
+            expected = METHODS[problem][BRANCH_AND_BOUND](graph, {})
+            for name, solve in VARIANTS[problem].items():
+                with self.subTest(problem=problem, variant=name):
+                    self.assertEqual(solve(graph, {}), expected)
+
+    def test_variant_disables_its_optimization(self):
+        graph = graphs.Grid2dGraph(3, 4).relabel(inplace=False)
+        for optimization in Optimization:
+            with self.subTest(optimization=optimization.name):
+                expected, actual = {}, {}
+                calculate_proper_thinness(graph, optimizations=DEFAULT_OPTIMIZATIONS & ~optimization, statistics=expected)
+                VARIANTS[PROPER_THINNESS][f'{BRANCH_AND_BOUND}-without-{optimization.name}'](graph, actual)
+                self.assertEqual(actual, expected)

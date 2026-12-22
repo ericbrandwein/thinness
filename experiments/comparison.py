@@ -1,7 +1,7 @@
 """Compares the exact methods for thinness and proper thinness on the same graphs.
 
     python -m experiments.comparison [--problems PROBLEM ...] [--methods METHOD ...]
-        [--families FAMILY ...] [--graphs-per-size N] [--rome-per-size N]
+        [--families FAMILY ...] [--graphs-per-size N] [--rome-per-size N] [--rome-max-size N]
         [--time-limit SECONDS] [--memory-limit GIB] [--jobs N] [--output FILE]
     python -m experiments.comparison --summary [--output FILE]
 
@@ -11,12 +11,17 @@ first), and trying every order of the vertices as Bonomo and
 de Estrada. Each one solves each graph, and each run is written as a row of the
 output CSV file.
 
+With --methods, `branch-and-bound-without-OPTIMIZATION` is the branch and bound without
+one of its default optimizations. The summary compares it with the default on the same
+graphs. `experiments/optimizations.py` does this for every optimization, but not on the
+Rome graphs, and one run at a time.
+
 The families are random graphs G(n, p), with p = 0.1, ..., 0.9, and the Rome graphs,
 which must be downloaded first with `python -m experiments.datasets rome`. Each
 random graph is generated with its own fixed seed, so the graphs are the same every
 time, and the graph6 of every graph is in the output. With --rome-per-size, only
 that many Rome graphs of each number of vertices are solved, chosen at random with
-a fixed seed.
+a fixed seed, and with --rome-max-size, only those with at most that many vertices.
 
 Each run is done in its own process, which is killed if it doesn't finish within
 the time limit. Runs shorter than a tenth of a second are repeated, and the
@@ -46,6 +51,7 @@ import argparse
 import collections
 import csv
 import dataclasses
+import functools
 import math
 import multiprocessing
 import multiprocessing.connection
@@ -63,8 +69,10 @@ from sage.misc.randstate import set_random_seed
 
 from experiments import datasets
 from experiments.measurements import PeakMemory, check_same_columns, check_same_settings, resident_memory_mib
+from proper_thinness import optimizations as proper_thinness_optimizations
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from proper_thinness.dynamic_programming_64 import calculate_proper_thinness_with_dynamic_programming
+from thinness import optimizations as thinness_optimizations
 from thinness.branch_and_bound import DEFAULT_MAX_SEEN_ENTRIES, calculate_thinness
 from thinness.dynamic_programming_64 import calculate_thinness_with_dynamic_programming
 from thinness.optimathsat import proper_thinness_with_optimathsat, thinness_with_optimathsat
@@ -91,6 +99,8 @@ DEFAULT_GRAPHS_PER_SIZE = 10
 # Runs shorter than this are repeated up to MAX_REPETITIONS times in total.
 MIN_MEASURED_SECONDS = 0.1
 MAX_REPETITIONS = 10
+# Graphs that both a variant and the default solve faster than this are left out of the time ratios.
+MIN_SECONDS_FOR_RATIOS = 0.01
 # A run that doesn't stop this long after the time limit is killed.
 KILL_GRACE_SECONDS = 5
 COLUMNS = [
@@ -101,12 +111,20 @@ COLUMNS = [
 STATISTICS = ['nodes', 'thinness_nodes', 'seen_states', 'thinness_seen_states']
 
 
-def _branch_and_bound_thinness(graph: Graph, statistics: dict) -> int:
-    return calculate_thinness(graph, max_seen_entries=DEFAULT_MAX_SEEN_ENTRIES, statistics=statistics)
+def _branch_and_bound_thinness(
+    graph: Graph, statistics: dict, optimizations: int = thinness_optimizations.DEFAULT_OPTIMIZATIONS,
+) -> int:
+    return calculate_thinness(
+        graph, max_seen_entries=DEFAULT_MAX_SEEN_ENTRIES, optimizations=optimizations, statistics=statistics,
+    )
 
 
-def _branch_and_bound_proper_thinness(graph: Graph, statistics: dict) -> int:
-    return calculate_proper_thinness(graph, max_seen_entries=DEFAULT_MAX_SEEN_ENTRIES, statistics=statistics)
+def _branch_and_bound_proper_thinness(
+    graph: Graph, statistics: dict, optimizations: int = proper_thinness_optimizations.DEFAULT_OPTIMIZATIONS,
+) -> int:
+    return calculate_proper_thinness(
+        graph, max_seen_entries=DEFAULT_MAX_SEEN_ENTRIES, optimizations=optimizations, statistics=statistics,
+    )
 
 
 def _dynamic_programming(graph: Graph, statistics: dict) -> int:
@@ -154,6 +172,23 @@ METHODS: dict[str, dict[str, Callable[[Graph, dict], int]]] = {
     },
 }
 
+
+
+def _branch_and_bound_variants(solve: Callable, optimizations) -> dict[str, Callable[[Graph, dict], int]]:
+    default = optimizations.DEFAULT_OPTIMIZATIONS
+    return {
+        f'{BRANCH_AND_BOUND}-without-{optimization.name}': functools.partial(solve, optimizations=default & ~optimization)
+        for optimization in optimizations.Optimization
+        if default & optimization
+    }
+
+
+# The branch and bound without each one of its default optimizations. They only run if --methods has them.
+VARIANTS = {
+    THINNESS: _branch_and_bound_variants(_branch_and_bound_thinness, thinness_optimizations),
+    PROPER_THINNESS: _branch_and_bound_variants(_branch_and_bound_proper_thinness, proper_thinness_optimizations),
+}
+
 RANDOM = 'random'
 ROME = 'rome'
 FAMILIES = [RANDOM, ROME]
@@ -182,6 +217,7 @@ def generate_cases(
     graphs_per_size: int,
     rome_per_size: int | None,
     rome_directory: str,
+    rome_max_size: float = math.inf,
 ) -> Iterator[Case]:
     """The graphs of each family, by increasing size."""
     for family in families:
@@ -196,6 +232,8 @@ def generate_cases(
             for n, graph_id, path in datasets.rome_graph_files(rome_directory):
                 files_by_size[n].append((graph_id, path))
             for n, files in sorted(files_by_size.items()):
+                if n > rome_max_size:
+                    break
                 if rome_per_size is not None:
                     files = sorted(random.Random(n).sample(files, min(rome_per_size, len(files))))
                 for graph_id, path in files:
@@ -239,7 +277,7 @@ def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> d
     start, cpu_start = time.perf_counter(), _cpu_seconds()
     alarm(time_limit)
     try:
-        value = METHODS[problem][method](graph, statistics)
+        value = (METHODS[problem] | VARIANTS[problem])[method](graph, statistics)
         status = OK
     except AlarmInterrupt:
         status = TIMEOUT
@@ -303,6 +341,7 @@ def run(
     jobs: int,
     output: str,
     memory_limit_gib: float = DEFAULT_MEMORY_LIMIT_GIB,
+    rome_max_size: float = math.inf,
 ):
     check_same_columns(output, COLUMNS)
     rows = _read_rows(output)
@@ -316,8 +355,8 @@ def run(
     pending = collections.deque(
         Run(problem, method, case)
         for problem in problems
-        for case in generate_cases(problem, families, graphs_per_size, rome_per_size, rome_directory)
-        for method in METHODS[problem]
+        for case in generate_cases(problem, families, graphs_per_size, rome_per_size, rome_directory, rome_max_size)
+        for method in (METHODS[problem] if methods is None else METHODS[problem] | VARIANTS[problem])
         if methods is None or method in methods
     )
     pending = collections.deque(run for run in pending if run.key() not in done)
@@ -335,7 +374,7 @@ def run(
         def finish(run: Run, result: dict):
             row = _row(run, result)
             row['memory_limit_gib'] = memory_limit_gib
-            if run.method == BRANCH_AND_BOUND:
+            if run.method.startswith(BRANCH_AND_BOUND):
                 row['max_seen_entries'] = DEFAULT_MAX_SEEN_ENTRIES
             _record_timeout(timed_out_at, row)
             writer.writerow(row)
@@ -465,7 +504,7 @@ def summarize(output: str):
             values = {method: row['value'] for method, row in by_graph[key].items() if row['status'] == OK}
             print(f'  {key}: {values}')
 
-        methods = [method for method in METHODS[problem] if any(method in by_graph[key] for key in graph_keys)]
+        methods = [method for method in METHODS[problem] | VARIANTS[problem] if any(method in by_graph[key] for key in graph_keys)]
         groups = collections.defaultdict(list)
         for key in graph_keys:
             _, family, series, size, _ = key
@@ -483,6 +522,49 @@ def summarize(output: str):
                 average = f' {sum(float(row["seconds"]) for row in solved) / len(solved):.3f}s' if solved else ''
                 cells.append(f'{len(solved)}/{len(method_rows)}{average}')
             print('\t'.join([family, series, _format_size_group(size_group), *cells]))
+        _summarize_variants(problem, by_graph, graph_keys)
+
+
+def _summarize_variants(problem: str, by_graph: dict, graph_keys: list):
+    """For each variant of the branch and bound and family, how it compares with the default on the graphs both ran on."""
+    lines = []
+    for variant in VARIANTS[problem]:
+        for family in FAMILIES:
+            pairs = [
+                (by_graph[key][BRANCH_AND_BOUND], by_graph[key][variant])
+                for key in graph_keys
+                if key[1] == family and BRANCH_AND_BOUND in by_graph[key] and variant in by_graph[key]
+            ]
+            if not pairs:
+                continue
+            both = [(default, row) for default, row in pairs if default['status'] == OK and row['status'] == OK]
+            only_default = sum(default['status'] == OK and row['status'] != OK for default, row in pairs)
+            only_variant = sum(default['status'] != OK and row['status'] == OK for default, row in pairs)
+            ratios = [
+                float(row['seconds']) / float(default['seconds'])
+                for default, row in both
+                if max(float(row['seconds']), float(default['seconds'])) >= MIN_SECONDS_FOR_RATIOS
+            ]
+            time_ratio = '-'
+            if ratios:
+                mean = math.exp(sum(map(math.log, ratios)) / len(ratios))
+                time_ratio = f'{mean:.2f}x [{min(ratios):.2f}, {max(ratios):.2f}] ({len(ratios)})'
+            total = sum(float(row['seconds']) for _, row in both), sum(float(default['seconds']) for default, _ in both)
+            lines.append([
+                variant, family, str(len(pairs)), str(len(both)), str(only_default), str(only_variant),
+                time_ratio, f'{total[0]:.1f}s / {total[1]:.1f}s',
+            ])
+    if lines:
+        print(
+            '\nVariants against the default branch and bound, on the same graphs. The time ratio is the geometric mean '
+            f'[min, max] over the graphs both solve that take one of them at least {MIN_SECONDS_FOR_RATIOS}s (how many):'
+        )
+        print('\t'.join([
+            'variant', 'family', 'graphs', 'solved by both', 'only by the default', 'only by the variant',
+            'time ratio', 'total time of those solved by both',
+        ]))
+        for line in lines:
+            print('\t'.join(line))
 
 
 def _size_group(family: str, size: int) -> tuple[int, int]:
@@ -516,12 +598,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--problems', nargs='+', choices=list(METHODS), default=list(METHODS))
     parser.add_argument(
-        '--methods', nargs='+', choices=sorted({method for methods in METHODS.values() for method in methods}),
-        help='all of them by default',
+        '--methods', nargs='+', metavar='METHOD',
+        choices=sorted({method for methods in [*METHODS.values(), *VARIANTS.values()] for method in methods}),
+        help=f'{", ".join(METHODS[THINNESS])}, or {BRANCH_AND_BOUND}-without-OPTIMIZATION; all but the last by default',
     )
     parser.add_argument('--families', nargs='+', choices=FAMILIES, default=[RANDOM])
     parser.add_argument('--graphs-per-size', type=int, default=DEFAULT_GRAPHS_PER_SIZE, help='random graphs for each size and density')
     parser.add_argument('--rome-per-size', type=int, help='Rome graphs for each number of vertices, all of them by default')
+    parser.add_argument('--rome-max-size', type=int, default=math.inf, help='the most vertices of the Rome graphs, no limit by default')
     parser.add_argument('--rome-directory', default=datasets.DEFAULT_ROME_DIRECTORY)
     parser.add_argument('--time-limit', type=float, default=DEFAULT_TIME_LIMIT)
     parser.add_argument(
@@ -546,4 +630,5 @@ if __name__ == '__main__':
             arguments.jobs,
             arguments.output,
             arguments.memory_limit,
+            arguments.rome_max_size,
         )
