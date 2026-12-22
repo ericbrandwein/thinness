@@ -28,11 +28,12 @@ import os
 import statistics
 from collections.abc import Callable, Iterable
 
-from experiments import comparison, optimizations
+from experiments import comparison, instances, optimizations
 from experiments.comparison import (
     BRANCH_AND_BOUND,
     DENSITIES,
     DYNAMIC_PROGRAMMING,
+    MEMORY,
     METHODS,
     OK,
     OPTIMATHSAT,
@@ -41,6 +42,7 @@ from experiments.comparison import (
     RANDOM,
     ROME,
     THINNESS,
+    TIMEOUT,
     Z3,
 )
 
@@ -136,6 +138,8 @@ WIDE_PLOT = ['width=0.36\\textwidth', 'height=0.25\\textwidth']
 # numbers of vertices, and there must be enough of them.
 ROME_CURVE_STEP = 5
 ROME_CURVE_MIN_GRAPHS = 5
+# Longer tables are split so that they fit in a page.
+MAX_TABLE_ROWS = 40
 
 
 @dataclasses.dataclass
@@ -371,6 +375,104 @@ def rome_figures(rows: list[dict], time_limit: float) -> list[Figure]:
         f'dashed line is the time limit of {time_limit:g} seconds.',
     )
     return [table, plot]
+
+
+def instance_figures(rows: list[dict], time_limit: float) -> list[Figure]:
+    """A row for each single graph (E3): every method on the families of known thinness, and the branch and bound on the named graphs."""
+    by_graph = collections.defaultdict(dict)
+    for row in rows:
+        if row['family'] in instances.FAMILIES:
+            by_graph[row['problem'], row['family'], row['index']][row['method']] = row
+
+    figures = []
+    for problem in METHODS:
+        methods = [method for method in METHOD_NAMES if any(
+            key[0] == problem and key[1] != instances.NAMED and method in by_method for key, by_method in by_graph.items()
+        )]
+        lines = []
+        for family_name, family in instances.FAMILIES.items():
+            family_lines = []
+            for instance in family.instances:
+                by_method = by_graph.get((problem, family_name, instance.name))
+                if family_name == instances.NAMED or not by_method:
+                    continue
+                times = [_time_or_status(by_method.get(method)) for method in methods]
+                brito_times = [
+                    'TO' if seconds is None else _format_brito_seconds(seconds) for seconds in instance.brito_seconds.get(problem, ())
+                ] or ['', '']
+                family_lines.append([instance.latex_name, *_size_and_value(by_method), *times, *brito_times])
+            if lines and family_lines:
+                lines.append(None)
+            lines += family_lines
+        if not lines:
+            continue
+        # After the columns of the graph, its size and its value.
+        first = 5
+        last = first + len(methods) - 1
+        figures.append(Figure(
+            f'{problem}-instances-table',
+            _tabular(
+                'lrrr' + 'r' * (len(methods) + 2),
+                [
+                    ['', '', '', '', rf'\multicolumn{{{len(methods)}}}{{c}}{{Our times}}', r"\multicolumn{2}{c}{Brito's times}"],
+                    ['Graph', '$n$', '$m$', 'Value', *(SHORT_METHOD_NAMES[method] for method in methods), 'Z3', 'OptiMathSAT'],
+                ],
+                lines,
+                rules=[(first, last), (last + 1, last + 2)],
+            ),
+            f'The {PROBLEM_NAMES[problem].lower()} of some families of graphs, and the seconds that each method takes to compute it. '
+            f'TO and MO are the runs that exceed the time limit of {time_limit:g} seconds and the memory limit, and the runs marked -- '
+            'were not done, as the method did not solve a smaller graph of the family, or it only takes graphs with at most 64 '
+            'vertices. The last columns are the times that Brito '
+            'reports for the same formulation, on another computer and with older versions of the solvers.',
+            is_table=True,
+        ))
+
+    problems = [problem for problem in METHODS if any(key[:2] == (problem, instances.NAMED) for key in by_graph)]
+    lines = []
+    for instance in instances.FAMILIES[instances.NAMED].instances:
+        # The rows of each problem.
+        measured = [by_graph.get((problem, instances.NAMED, instance.name), {}).get(BRANCH_AND_BOUND) for problem in problems]
+        if not any(measured):
+            continue
+        row = next(row for row in measured if row)
+        lines.append([
+            instance.latex_name, row['n'], row['m'],
+            *(cell for row in measured for cell in (row['value'] if row and _is_solved(row) else '--', _time_or_status(row))),
+        ])
+    parts = [lines[i:i + MAX_TABLE_ROWS] for i in range(0, len(lines), MAX_TABLE_ROWS)]
+    for i, part in enumerate(parts, start=1):
+        figures.append(Figure(
+            f'named-graphs-table-{i}',
+            _tabular(
+                'lrr' + 'rr' * len(problems),
+                [
+                    ['', '', '', *(rf'\multicolumn{{2}}{{c}}{{{PROBLEM_NAMES[problem]}}}' for problem in problems)],
+                    ['Graph', '$n$', '$m$', *('Value', 'Time') * len(problems)],
+                ],
+                part,
+                rules=[(2 * i + 4, 2 * i + 5) for i in range(len(problems))],
+            ),
+            'The thinness and proper thinness of the named graphs of SageMath, and the seconds that the branch and bound algorithms '
+            f'take to compute them, with a time limit of {time_limit:g} seconds (part {i} of {len(parts)}).',
+            is_table=True,
+        ))
+    return figures
+
+
+def _size_and_value(by_method: dict[str, dict]) -> list[str]:
+    """The vertices, the edges, and the value found by any method, which is the same for all of them."""
+    row = next(iter(by_method.values()))
+    values = [row['value'] for row in by_method.values() if _is_solved(row)]
+    return [row['n'], row['m'], values[0] if values else '--']
+
+
+def _time_or_status(row: dict | None) -> str:
+    if row is None:
+        return '--'
+    if _is_solved(row):
+        return _format_seconds(float(row['seconds']))
+    return {TIMEOUT: 'TO', MEMORY: 'MO'}.get(row['status'], '--')
 
 
 def optimization_figures(rows: list[dict]) -> list[Figure]:
@@ -625,7 +727,14 @@ def _format_seconds(seconds: float | None) -> str:
         return '--'
     if seconds < 0.001:
         return '$<$0.001'
-    return f'{seconds:.3f}' if seconds < 1 else f'{seconds:.1f}'
+    if seconds < 1:
+        return f'{seconds:.3f}'
+    return f'{seconds:.1f}' if seconds < 100 else _format_count(seconds)
+
+
+def _format_brito_seconds(seconds: float) -> str:
+    """With the two decimals of his tables."""
+    return f'{seconds:,.2f}'.replace(',', r'\,')
 
 
 def _format_ratio(ratio: float | None) -> str:
@@ -673,7 +782,7 @@ def write_figures(figures: list[Figure], output: str):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--comparison', default=comparison.DEFAULT_OUTPUT, help='the comparison on the random graphs')
+    parser.add_argument('--comparison', default=comparison.DEFAULT_OUTPUT, help='the comparison of the methods, on every family but the Rome graphs')
     parser.add_argument('--rome', default=comparison.DEFAULT_OUTPUT, help='the branch and bound on the Rome graphs')
     parser.add_argument('--optimizations', default=optimizations.DEFAULT_OUTPUT)
     parser.add_argument('--time-limit', type=float, default=comparison.DEFAULT_TIME_LIMIT)
@@ -682,8 +791,10 @@ if __name__ == '__main__':
     for path in sorted({arguments.comparison, arguments.rome, arguments.optimizations}):
         if not os.path.exists(path):
             print(f'{path} does not exist, so its plots and tables are left out')
+    comparison_rows = comparison.read_rows(arguments.comparison)
     write_figures(
-        random_graph_figures(comparison.read_rows(arguments.comparison), arguments.time_limit)
+        random_graph_figures(comparison_rows, arguments.time_limit)
+        + instance_figures(comparison_rows, arguments.time_limit)
         + rome_figures(comparison.read_rows(arguments.rome), arguments.time_limit)
         + optimization_figures(optimizations.read_rows(arguments.optimizations)),
         arguments.output,

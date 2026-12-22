@@ -49,6 +49,7 @@ from sage.graphs.graph_generators import graphs
 from sage.misc.prandom import randint, random
 from sage.misc.randstate import set_random_seed
 
+from experiments.instances import complement_of_matching, crown_graph
 from experiments.measurements import PeakMemory, check_same_columns, check_same_settings
 from proper_thinness import optimizations as proper_thinness_optimizations
 from proper_thinness.branch_and_bound import calculate_proper_thinness
@@ -112,13 +113,6 @@ def random_cograph(n: int) -> Graph:
     return first.join(second, labels='integers')
 
 
-def crown_graph(vertices_per_side: int) -> Graph:
-    """The complete bipartite graph without a perfect matching."""
-    graph = graphs.CompleteBipartiteGraph(vertices_per_side, vertices_per_side)
-    graph.delete_edges((i, vertices_per_side + i) for i in range(vertices_per_side))
-    return graph
-
-
 FAMILIES = {
     'random': Family(
         series=[0.2, 0.5, 0.8],
@@ -149,7 +143,7 @@ FAMILIES = {
         series=[None],
         sizes={THINNESS: [4, 6, 8, 10, 12, 14], PROPER_THINNESS: [4, 6, 8, 10, 12, 14]},
         graphs_per_size=1,
-        generate=lambda _, k: (graphs.CompleteGraph(2) * k).complement(),
+        generate=lambda _, k: complement_of_matching(k),
     ),
     # Thinness k - 1 with 2k vertices.
     'crown': Family(

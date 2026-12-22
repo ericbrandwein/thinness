@@ -22,11 +22,18 @@ random graph is generated with its own fixed seed, so the graphs are the same ev
 time, and the graph6 of every graph is in the output. With --rome-per-size, only
 that many Rome graphs of each number of vertices are solved, chosen at random with
 a fixed seed, and with --rome-max-size, only those with at most that many vertices.
+The other families are single graphs, from `experiments/instances.py`: grids,
+complements of matchings and Mycielski graphs, which have the instances of Brito's
+thesis, crowns, hypercubes, and the named graphs of Sage. The values found are compared
+with the known ones, for the graphs that have them.
 
 Each run is done in its own process, which is killed if it doesn't finish within
 the time limit. Runs shorter than a tenth of a second are repeated, and the
-shortest time is recorded. On random graphs, once a method times out or runs out of memory on a density,
-it isn't run on its larger graphs, which are recorded as skipped. With --jobs,
+shortest time is recorded. On random graphs, once a method times out or runs out of
+memory on a density, it isn't run on its larger graphs, which are recorded as skipped.
+The same happens in the families where each graph is an induced subgraph of the next
+ones, which are all those of single graphs but the grids and the named graphs, except
+for the branch and bound. With --jobs,
 that many runs are done at the same time. The times are only comparable between
 runs done with the same number of jobs.
 
@@ -67,7 +74,8 @@ from sage.graphs.graph import Graph
 from sage.graphs.graph_generators import graphs
 from sage.misc.randstate import set_random_seed
 
-from experiments import datasets
+from experiments import datasets, instances
+from experiments.instances import PROPER_THINNESS, THINNESS
 from experiments.measurements import PeakMemory, check_same_columns, check_same_settings, resident_memory_mib
 from proper_thinness import optimizations as proper_thinness_optimizations
 from proper_thinness.branch_and_bound import calculate_proper_thinness
@@ -79,8 +87,6 @@ from thinness.optimathsat import proper_thinness_with_optimathsat, thinness_with
 from thinness.order_enumeration import proper_thinness_by_order_enumeration, thinness_by_order_enumeration
 from thinness.z3 import Z3ProperThinnessSolver, Z3ThinnessSolver
 
-THINNESS = 'thinness'
-PROPER_THINNESS = 'proper-thinness'
 BRANCH_AND_BOUND = 'branch-and-bound'
 DYNAMIC_PROGRAMMING = 'dynamic-programming'
 Z3 = 'z3'
@@ -191,7 +197,7 @@ VARIANTS = {
 
 RANDOM = 'random'
 ROME = 'rome'
-FAMILIES = [RANDOM, ROME]
+FAMILIES = [RANDOM, ROME, *instances.FAMILIES]
 DENSITIES = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
 RANDOM_SIZES = {
     THINNESS: [6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40],
@@ -204,7 +210,8 @@ class Case:
     family: str
     series: object
     size: int
-    index: int
+    # The number of a random graph, or the name of a graph of the other families.
+    index: int | str
     graph: Graph
 
     def key(self) -> tuple[str, str, str, str]:
@@ -238,6 +245,10 @@ def generate_cases(
                     files = sorted(random.Random(n).sample(files, min(rome_per_size, len(files))))
                 for graph_id, path in files:
                     yield Case(ROME, None, n, graph_id, datasets.read_graphml(path))
+        else:
+            for instance in instances.FAMILIES[family].instances:
+                graph = instance.generate().relabel(inplace=False)
+                yield Case(family, None, graph.order(), instance.name, graph)
 
 
 @dataclasses.dataclass
@@ -283,6 +294,11 @@ def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> d
         status = TIMEOUT
     except MemoryError:
         status = MEMORY
+    except Exception:
+        # ctypes raises its own exception if the alarm interrupts it while Z3 builds the formula.
+        if time.perf_counter() - start < time_limit:
+            raise
+        status = TIMEOUT
     finally:
         cancel_alarm()
     return {
@@ -347,7 +363,7 @@ def run(
     rows = read_rows(output)
     check_same_settings(output, rows, {'max_seen_entries': DEFAULT_MAX_SEEN_ENTRIES, 'memory_limit_gib': memory_limit_gib})
     done = {_row_key(row) for row in rows}
-    # The smallest size at which each method timed out or ran out of memory on each series of random graphs.
+    # The smallest size at which each method timed out or ran out of memory on each series, for the families that skip larger graphs.
     timed_out_at = {}
     for row in rows:
         _record_timeout(timed_out_at, row)
@@ -369,7 +385,7 @@ def run(
             writer.writeheader()
 
         def skip(run: Run) -> bool:
-            return run.case.family == RANDOM and run.case.size > timed_out_at.get(run.series_key(), math.inf)
+            return _skips_larger_graphs(run.case.family, run.method) and run.case.size > timed_out_at.get(run.series_key(), math.inf)
 
         def finish(run: Run, result: dict):
             row = _row(run, result)
@@ -466,8 +482,19 @@ def execute(
             running_process.connection.close()
 
 
+def _skips_larger_graphs(family: str, method: str) -> bool:
+    """Whether a method that doesn't solve a graph of the family isn't run on its larger ones.
+
+    The branch and bound sometimes solves a graph faster than a smaller one of the same
+    family, so it only skips random graphs.
+    """
+    if family == RANDOM:
+        return True
+    return family in instances.FAMILIES and instances.FAMILIES[family].is_nested and not method.startswith(BRANCH_AND_BOUND)
+
+
 def _record_timeout(timed_out_at: dict, row: dict):
-    if row['family'] == RANDOM and row['status'] in (TIMEOUT, MEMORY):
+    if _skips_larger_graphs(row['family'], row['method']) and row['status'] in (TIMEOUT, MEMORY):
         series_key = (row['problem'], row['family'], row['series'], row['method'])
         timed_out_at[series_key] = min(timed_out_at.get(series_key, math.inf), int(row['size']))
 
@@ -503,6 +530,8 @@ def summarize(output: str):
         for key in mismatches:
             values = {method: row['value'] for method, row in by_graph[key].items() if row['status'] == OK}
             print(f'  {key}: {values}')
+        for key, method, value, known_value in wrong_values(problem, by_graph, graph_keys):
+            print(f'  {key}: {method} gives {value}, but the known value is {known_value}')
 
         methods = [method for method in METHODS[problem] | VARIANTS[problem] if any(method in by_graph[key] for key in graph_keys)]
         groups = collections.defaultdict(list)
@@ -523,6 +552,18 @@ def summarize(output: str):
                 cells.append(f'{len(solved)}/{len(method_rows)}{average}')
             print('\t'.join([family, series, _format_size_group(size_group), *cells]))
         _summarize_variants(problem, by_graph, graph_keys)
+
+
+def wrong_values(problem: str, by_graph: dict, graph_keys: list) -> Iterator[tuple[tuple, str, int, int]]:
+    """The key, the method and the value of each run that gives a value other than the known one, which goes last."""
+    for key in graph_keys:
+        _, family, _, _, index = key
+        if family not in instances.FAMILIES:
+            continue
+        known_value = instances.find(family, index).known_values.get(problem)
+        for method, row in by_graph[key].items():
+            if known_value is not None and row['status'] == OK and int(row['value']) != known_value:
+                yield key, method, int(row['value']), known_value
 
 
 def _summarize_variants(problem: str, by_graph: dict, graph_keys: list):

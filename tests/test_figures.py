@@ -7,6 +7,7 @@ from experiments.figures import (
     METHOD_NAMES,
     RULE_NAMES,
     _quartiles,
+    instance_figures,
     median_seconds,
     optimization_figures,
     random_graph_figures,
@@ -58,7 +59,7 @@ class TestFigures(unittest.TestCase):
             self.assertCountEqual(RULE_NAMES[problem], [rule.name for rule in OPTIMIZATIONS[problem].Optimization])
 
     def test_no_figures_without_rows(self):
-        self.assertEqual(random_graph_figures([], 60) + rome_figures([], 60) + optimization_figures([]), [])
+        self.assertEqual(random_graph_figures([], 60) + instance_figures([], 60) + rome_figures([], 60) + optimization_figures([]), [])
 
     def test_random_graphs(self):
         rows = [
@@ -83,6 +84,21 @@ class TestFigures(unittest.TestCase):
         incomplete = [row for row in rows if row['configuration'] != 'up to SEEN_STATES']
         self.assertNotIn(name, [figure.name for figure in optimization_figures(incomplete)])
         self.assertIn(DEFAULT, [row['configuration'] for row in incomplete])
+
+    def test_instances(self):
+        def row(family, name, method, result):
+            return {**result, 'problem': 'thinness', 'family': family, 'series': '', 'index': name, 'n': '36', 'm': '60', 'value': '4', 'method': method}
+
+        figures = {figure.name: figure.content for figure in instance_figures([
+            row('grid', '6x6', BRANCH_AND_BOUND, solved(0.5)),
+            row('grid', '6x6', DYNAMIC_PROGRAMMING, not_solved('memory')),
+            row('grid', '7x7', DYNAMIC_PROGRAMMING, not_solved('skipped')),
+            row('named', 'WellsGraph', BRANCH_AND_BOUND, not_solved()),
+        ], 60)}
+        table = figures['thinness-instances-table']
+        self.assertIn(r'$6 \times 6$ grid & 36 & 60 & 4 & 0.500 & MO & 3\,647.89 & 244.20 \\', table)
+        self.assertIn(r'$7 \times 7$ grid & 36 & 60 & -- & -- & -- &  &  \\', table)
+        self.assertIn(r'Wells & 36 & 60 & -- & TO \\', figures['named-graphs-table-1'])
 
     def test_write_figures(self):
         rows = [

@@ -140,24 +140,34 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
    far behind the B&B (under 0.02 s on all of these), and neither solves Q4 in 30 s.
    Z3 ignores the alarm for minutes (153 s on a 60 s alarm, and one Q4 run ran for 20
    minutes), so only the harness's kill at limit + 5 s stops it.
-10. [ ] Parallel slowdown check: about 30 graphs of E1, solved by every method once with 1
+10. [x] Parallel slowdown check: about 30 graphs of E1, solved by every method once with 1
    job and once with 6, comparing the times of each method. Script written:
    `experiments/slowdown.py` (calibration picks, for each method, the E1 graphs it solves
    alone in 0.5 to 20 s; then each one alone and with 6 jobs, with copies keeping all jobs
    busy). To run, with 1.5 GiB per job so that 6 jobs fit in the free memory (use the same
    `--memory-limit` for E1 with 6 jobs):
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=11G -p MemorySwapMax=0 pipenv run python -m experiments.slowdown --memory-limit 1.5`.
+   Result (2026-12-22, `experiments/slowdown.csv`), median parallel over sequential time
+   with 6 jobs, thinness and proper thinness: B&B 1.18x and 1.27x, DP 1.44x and 1.42x, Z3
+   1.23x and 1.16x, OptiMathSAT 1.30x and 1.25x, order enumeration 1.14x and 1.11x. No run
+   stopped being solved. The B&B and the DP only have 2 runs for each problem, of 0.5 to
+   5 s, so with small tables.
    A short trial with 3 jobs already slowed most methods by 1.15x to 1.35x, the CPU time
    as much as the wall time.
 
-11. [ ] More families in `experiments/comparison.py` (E3): Brito's instances (grids,
-   complements of nK2, Mycielski graphs) and the named graphs and families of known
-   thinness. Today it only has the random and the Rome graphs.
+11. [x] More families in `experiments/comparison.py` (E3), from `experiments/instances.py`:
+   Brito's instances with his values and times (12 grids, complements of nK2, Mycielski
+   graphs) and larger ones, crowns, hypercubes, and 62 named graphs of Sage with 8 to 70
+   vertices. The summary reports the values that differ from the known ones. The random
+   trees and cographs stay in E2. `experiments/figures.py` has a table with a row for each
+   graph. To run, after E1 and into the same file, so with the same memory limit:
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --families grid complement-of-kK2 mycielski crown hypercube --memory-limit 6 --jobs 1`,
+   and only the B&B on the named graphs, as the other methods would mostly time out: the
+   same with `--families named --methods branch-and-bound`.
 12. [x] Plots and LaTeX tables from the CSV files (E1, E2, and the Rome graphs of E3):
    `python -m experiments.figures` writes them to `article/experiments`, with a
    `preview.tex` that has all of them. Run it again after each experiment: it leaves out
-   what has no data yet. The per-instance tables of E3 go with code task 11. Differences
-   with RR:
+   what has no data yet. Differences with RR:
    - Medians instead of averages, since a run that times out has no time.
    - The Rome graphs are curves (share solved and median time against n, by edges per
      vertex) and not scatter plots: 11,534 points don't fit in the memory of TeX, and they
@@ -216,11 +226,12 @@ graphs solved.
   log-scale time plots, and the runs are bimodal (solved in under 4 s or not in 600 s), so
   a parallel slowdown of 10% to 30% doesn't change which graphs are solved. The CSV also
   records the CPU time, which other jobs affect less than the wall time.
-- E1: 6 parallel jobs too, but only after checking the slowdown (code task 10). Methods
-  don't suffer equally from running in parallel: the DPs keep big tables in memory and may
-  slow down more than the B&B. If every method slows down by a similar amount (under 20%,
-  say), run E1 with 6 jobs (about 6 to 11 hours) and report the slowdown in the setup. If
-  not, run E1 with 1 job (one to three days).
+- E1: 1 job (decided 2026-12-22), one to three days, which can be split over several
+  nights. The slowdown check (code task 10) gave 1.1x to 1.3x for most methods with 6 jobs
+  but 1.4x for the DPs, over the 20% we had set as the limit. With only one run at a time,
+  each one can use 6 GiB instead of 1.5, which is fairer to the DPs, as memory is what
+  stops them.
+- Strong Greedy Placement stays in the default (2026-12-22, see the Rome sample below).
 
 - `VERTEX_SEPARATION_BOUND` is no longer a default of the thinness B&B. The first E2 run
   (60 s, `experiments/optimizations-with-vertex-separation-default.csv`) showed that the
@@ -300,9 +311,11 @@ files.
   NEW_PART_ONLY_IF_NEEDED 1.06x, GREEDY_NEW_PART 1.05x, PART_DOMINANCE 1.04x,
   COMPONENTS 1.00x, none 40x (36 TO). The TO counts include the larger graphs skipped
   after a timeout, and those the default doesn't solve either.
-- [ ] E2, cumulative variants: the same command and file, which only runs the new
-  configurations. At least 45 minutes, at most 3.5 hours.
-  `systemd-inhibit --what=sleep:idle pipenv run python -m experiments.optimizations`
+- [x] E2, cumulative variants: the same command and file, which only ran the new
+  configurations. Done (2026-12-22), with the same values in every configuration. Graphs
+  solved from no rules to all of them: thinness 56, 94 (seen states), 97, 100, 115 (Greedy
+  Placement), 115, 120, 120, 120 of 121; proper thinness 64, 83 (seen states), 86, 93
+  (heuristic upper bound), 93, 93, 95 (Strong Greedy Placement), 95, 95, 95 of 100.
 - [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
   OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
   methods that didn't change since can stay.
@@ -311,12 +324,19 @@ files.
 
 ## Order of work
 1. [x] Both DPs in Cython, OptiMathSat, E2, statistics (code tasks 4, 6, 7 and 9).
-2. Run the parallel slowdown check (code task 10), to decide the jobs of E1.
-3. Run the Rome sample to decide on Strong Greedy Placement (code task 14): 10 graphs of
+2. [x] Run the parallel slowdown check (code task 10), to decide the jobs of E1.
+3. [x] Run the Rome sample to decide on Strong Greedy Placement (code task 14): 10 graphs of
    each size from 10 to 50 vertices, about an hour. Not at the same time as the slowdown
    check.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=11G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --problems proper-thinness --methods branch-and-bound branch-and-bound-without-GREEDY_EXISTING_PART --families rome --rome-per-size 10 --rome-max-size 50 --memory-limit 1.5 --jobs 6 --output experiments/strong-greedy-placement.csv`
-4. Run the cumulative variants of E2 (the command is above), alone too.
-5. Run E1, then the Rome graphs.
-6. Meanwhile, without running anything heavy next to them: more families (11), with their
-   per-instance tables. Then E5 (3 and 13).
+   Result (2026-12-22, `experiments/strong-greedy-placement.csv`): the machine ran out of
+   memory after 616 of the 820 runs, so it has 10 graphs of each size from 10 to 39
+   vertices, and 8 with 40, which neither solves. No need to finish it. Without the rule: 247
+   graphs solved instead of 249, none that the default doesn't solve, and 0.96x the time
+   (0.85x with 30 vertices or more). The 2 graphs lost take 5 s and 8 s with the rule.
+4. [x] Run the cumulative variants of E2.
+5. Run E1, then the single graphs (code task 11), then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
+   the same command.
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --graphs-per-size 50 --memory-limit 6 --jobs 1`
+6. Meanwhile, without running anything heavy next to them: the bound quality script (13).
+   Then the best solution on timeout (3), which changes the B&B, for E5.

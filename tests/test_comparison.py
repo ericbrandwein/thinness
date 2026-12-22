@@ -1,8 +1,10 @@
 import unittest
+from unittest import mock
 
+from cysignals.alarm import AlarmInterrupt
 from sage.graphs.graph_generators import graphs
 
-from experiments.comparison import BRANCH_AND_BOUND, METHODS, PROPER_THINNESS, THINNESS, VARIANTS
+from experiments.comparison import BRANCH_AND_BOUND, METHODS, PROPER_THINNESS, THINNESS, TIMEOUT, VARIANTS, solve
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from proper_thinness.optimizations import DEFAULT_OPTIMIZATIONS, Optimization
 
@@ -32,3 +34,23 @@ class TestVariants(unittest.TestCase):
                 calculate_proper_thinness(graph, optimizations=DEFAULT_OPTIMIZATIONS & ~optimization, statistics=expected)
                 VARIANTS[PROPER_THINNESS][f'{BRANCH_AND_BOUND}-without-{optimization.name}'](graph, actual)
                 self.assertEqual(actual, expected)
+
+
+class TestSolve(unittest.TestCase):
+    def test_alarm_wrapped_in_another_exception_is_a_timeout(self):
+        def wrap_alarm(graph, statistics):
+            try:
+                while True:
+                    pass
+            except AlarmInterrupt as interrupt:
+                raise ValueError('wrapped') from interrupt
+
+        with mock.patch.dict(METHODS[THINNESS], {'wrapped': wrap_alarm}):
+            self.assertEqual(solve(THINNESS, 'wrapped', graphs.PetersenGraph(), 0.1)['status'], TIMEOUT)
+
+    def test_other_exceptions_are_not_timeouts(self):
+        def fail(graph, statistics):
+            raise ValueError('failed')
+
+        with mock.patch.dict(METHODS[THINNESS], {'fail': fail}), self.assertRaises(ValueError):
+            solve(THINNESS, 'fail', graphs.PetersenGraph(), 10)
