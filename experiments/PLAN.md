@@ -153,7 +153,18 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 11. [ ] More families in `experiments/comparison.py` (E3): Brito's instances (grids,
    complements of nK2, Mycielski graphs) and the named graphs and families of known
    thinness. Today it only has the random and the Rome graphs.
-12. [ ] Plots and LaTeX tables from the CSV files (E1, E2, E3). Nothing generates them yet.
+12. [x] Plots and LaTeX tables from the CSV files (E1, E2, and the Rome graphs of E3):
+   `python -m experiments.figures` writes them to `article/experiments`, with a
+   `preview.tex` that has all of them. Run it again after each experiment: it leaves out
+   what has no data yet. The per-instance tables of E3 go with code task 11. Differences
+   with RR:
+   - Medians instead of averages, since a run that times out has no time.
+   - The Rome graphs are curves (share solved and median time against n, by edges per
+     vertex) and not scatter plots: 11,534 points don't fit in the memory of TeX, and they
+     would cover each other.
+   - Each cumulative step is compared with the previous one, not with the default: each
+     step solves different graphs, and solving one more hard graph would make a step look
+     slower.
 13. [ ] Bound quality script (E5): vertex separation against thinness, thinness and the
    heuristic bound against proper thinness.
 
@@ -307,5 +318,5 @@ files.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=11G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --problems proper-thinness --methods branch-and-bound branch-and-bound-without-GREEDY_EXISTING_PART --families rome --rome-per-size 10 --rome-max-size 50 --memory-limit 1.5 --jobs 6 --output experiments/strong-greedy-placement.csv`
 4. Run the cumulative variants of E2 (the command is above), alone too.
 5. Run E1, then the Rome graphs.
-6. Meanwhile, without running anything heavy next to them: more families (11), plots and
-   tables (12). Then E5 (3 and 13).
+6. Meanwhile, without running anything heavy next to them: more families (11), with their
+   per-instance tables. Then E5 (3 and 13).

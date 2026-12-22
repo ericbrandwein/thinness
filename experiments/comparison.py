@@ -344,7 +344,7 @@ def run(
     rome_max_size: float = math.inf,
 ):
     check_same_columns(output, COLUMNS)
-    rows = _read_rows(output)
+    rows = read_rows(output)
     check_same_settings(output, rows, {'max_seen_entries': DEFAULT_MAX_SEEN_ENTRIES, 'memory_limit_gib': memory_limit_gib})
     done = {_row_key(row) for row in rows}
     # The smallest size at which each method timed out or ran out of memory on each series of random graphs.
@@ -489,7 +489,7 @@ def _row(run: Run, result: dict) -> dict:
 
 def summarize(output: str):
     """For each family, size and method, the graphs solved and their average time, and the graphs where the methods disagree."""
-    rows = _read_rows(output)
+    rows = read_rows(output)
     by_graph = collections.defaultdict(dict)
     for row in rows:
         by_graph[row['problem'], row['family'], row['series'], row['size'], row['index']][row['method']] = row
@@ -508,7 +508,7 @@ def summarize(output: str):
         groups = collections.defaultdict(list)
         for key in graph_keys:
             _, family, series, size, _ = key
-            groups[family, series, _size_group(family, int(size))].append(key)
+            groups[family, series, size_group_of(family, int(size))].append(key)
         print('\nGraphs solved out of those run, and their average seconds:')
         print('\t'.join(['family', 'series', 'size', *methods]))
         for family, series, size_group in sorted(groups, key=lambda group: (group[0], group[1], group[2][0])):
@@ -567,7 +567,7 @@ def _summarize_variants(problem: str, by_graph: dict, graph_keys: list):
             print('\t'.join(line))
 
 
-def _size_group(family: str, size: int) -> tuple[int, int]:
+def size_group_of(family: str, size: int) -> tuple[int, int]:
     """The sizes grouped in a row of the summary: each size on its own, and the Rome graphs by tens of vertices."""
     if family == ROME:
         return size // 10 * 10, size // 10 * 10 + 9
@@ -578,7 +578,7 @@ def _format_size_group(size_group: tuple[int, int]) -> str:
     return str(size_group[0]) if size_group[0] == size_group[1] else f'{size_group[0]}-{size_group[1]}'
 
 
-def _read_rows(output: str) -> list[dict]:
+def read_rows(output: str) -> list[dict]:
     if not os.path.exists(output):
         return []
     with open(output, newline='') as file:

@@ -41,7 +41,7 @@ import math
 import os
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from cysignals.alarm import AlarmInterrupt, alarm, cancel_alarm
 from sage.graphs.graph import Graph
@@ -294,7 +294,7 @@ def warm_up(problem: str):
 
 def run(problems: list[str], families: list[str], time_limit: float, max_seen_entries: int, output: str):
     check_same_columns(output, COLUMNS)
-    rows = _read_rows(output)
+    rows = read_rows(output)
     check_same_settings(output, rows, {'max_seen_entries': max_seen_entries})
     done = {_run_key(row) for row in rows}
     # The smallest size at which each configuration timed out on each series.
@@ -353,7 +353,7 @@ def run(problems: list[str], families: list[str], time_limit: float, max_seen_en
 
 def summarize(output: str):
     """For each configuration and family, the slowdown and the extra nodes with respect to the default optimizations, and the timeouts."""
-    rows = _read_rows(output)
+    rows = read_rows(output)
     by_graph = collections.defaultdict(dict)
     for row in rows:
         by_graph[row['problem'], row['family'], row['series'], row['size'], row['index']][row['configuration']] = row
@@ -366,72 +366,85 @@ def summarize(output: str):
         print(f'\n{problem}: {len(graph_keys)} graphs, {len(mismatches)} with different values')
         for key in mismatches:
             print(f'  different values: {key}')
-        tables = {'': [(name, name) for name, _ in leave_one_out_configurations(problem)]}
+        leave_one_out = [(name, name, DEFAULT) for name, _ in leave_one_out_configurations(problem)]
+        _print_tables(leave_one_out, by_graph, graph_keys, 'relative to the default optimizations')
         cumulative = [(label, name) for label, name, _ in cumulative_configurations(problem)]
         # Only once it has been run, even if only in part.
-        new_names = {name for _, name in cumulative} - {name for name, _ in tables['']}
+        new_names = {name for _, name in cumulative} - {name for name, _, _ in leave_one_out}
         if any(name in by_graph[key] for key in graph_keys for name in new_names):
-            tables['adding the optimizations one at a time, '] = cumulative
-        for title, names in tables.items():
-            print(
-                f'\nTime, {title}relative to the default optimizations, over the graphs that take '
-                f'at least {MIN_SECONDS_FOR_RATIOS}s:'
+            # Not relative to the default, as each step solves different graphs, and
+            # solving one more hard graph would make a step look slower than the previous one.
+            steps = [(label, name, previous) for (_, previous), (label, name) in zip([cumulative[0], *cumulative], cumulative)]
+            _print_tables(
+                steps, by_graph, graph_keys, 'adding the optimizations one at a time, each relative to the previous ones',
             )
-            _print_ratios(names, by_graph, graph_keys, _seconds, minimum=MIN_SECONDS_FOR_RATIOS)
-            print(f'\nNodes, {title}relative to the default optimizations:')
-            _print_ratios(names, by_graph, graph_keys, _nodes, minimum=0)
+
+
+def _print_tables(names: list[tuple[str, str, str]], by_graph: dict, graph_keys: list, title: str):
+    print(f'\nTime, {title}, over the graphs that take at least {MIN_SECONDS_FOR_RATIOS}s:')
+    _print_ratios(names, by_graph, graph_keys, seconds_of, minimum=MIN_SECONDS_FOR_RATIOS)
+    print(f'\nNodes, {title}:')
+    _print_ratios(names, by_graph, graph_keys, nodes_of, minimum=0)
 
 
 def _print_ratios(
-    names: list[tuple[str, str]],
+    names: list[tuple[str, str, str]],
     by_graph: dict,
     graph_keys: list,
     measure: Callable[[dict], float],
     minimum: float,
 ):
-    """A table with a row for each configuration, given by its label and its name, and a column for each family.
+    """A table with a row for each configuration, given by its label, its name and that of its reference, and a column for each family.
 
     Each cell is the geometric mean of the ratios between the measure of the
-    configuration and that of the default optimizations, over the graphs both solved
+    configuration and that of its reference, over the graphs both solved
     where at least one of them measures `minimum` or more, and the number of
     graphs the configuration didn't solve.
     """
     families = sorted({key[1] for key in graph_keys})
     print('\t'.join(['configuration', *families, 'total']))
-    for label, name in names:
+    for label, name, reference in names:
         cells = []
         for family in [*families, None]:
-            ratios = []
-            not_solved = 0
-            for key in graph_keys:
-                if family is not None and key[1] != family:
-                    continue
-                row, default_row = by_graph[key].get(name), by_graph[key].get(DEFAULT)
-                if row is None:
-                    continue
-                if row['status'] != OK:
-                    not_solved += 1
-                elif (
-                    default_row is not None
-                    and default_row['status'] == OK
-                    and max(measure(row), measure(default_row)) >= minimum
-                ):
-                    ratios.append(measure(row) / measure(default_row))
-            mean = f'{math.exp(sum(map(math.log, ratios)) / len(ratios)):.2f}x' if ratios else '-'
-            cells.append(mean + (f' ({not_solved} TO)' if not_solved else ''))
+            by_configuration = [by_graph[key] for key in graph_keys if family is None or key[1] == family]
+            ratio = mean_ratio(by_configuration, name, reference, measure, minimum)
+            not_solved = sum(name in rows and rows[name]['status'] != OK for rows in by_configuration)
+            cells.append(('-' if ratio is None else f'{ratio:.2f}x') + (f' ({not_solved} TO)' if not_solved else ''))
         print('\t'.join([label, *cells]))
 
 
-def _seconds(row: dict) -> float:
+def mean_ratio(
+    by_configuration: Iterable[dict[str, dict]],
+    name: str,
+    reference: str,
+    measure: Callable[[dict], float],
+    minimum: float,
+) -> float | None:
+    """The geometric mean of the ratios between the measure of a configuration and that of a reference one.
+
+    `by_configuration` has the rows of each graph. Only the graphs both solved where at
+    least one of them measures `minimum` or more count, and it is None if there are none.
+    """
+    ratios = []
+    for rows in by_configuration:
+        row, reference_row = rows.get(name), rows.get(reference)
+        if row is None or reference_row is None or row['status'] != OK or reference_row['status'] != OK:
+            continue
+        if max(measure(row), measure(reference_row)) >= minimum:
+            ratios.append(measure(row) / measure(reference_row))
+    return math.exp(sum(map(math.log, ratios)) / len(ratios)) if ratios else None
+
+
+def seconds_of(row: dict) -> float:
     return float(row['seconds'])
 
 
-def _nodes(row: dict) -> float:
+def nodes_of(row: dict) -> float:
     """The nodes searched, including those to compute the thinness for proper thinness, at least one."""
     return max(int(row['nodes'] or 0) + int(row['thinness_nodes'] or 0), 1)
 
 
-def _read_rows(output: str) -> list[dict]:
+def read_rows(output: str) -> list[dict]:
     if not os.path.exists(output):
         return []
     with open(output, newline='') as file:
