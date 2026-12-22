@@ -1,3 +1,4 @@
+import collections
 import csv
 import glob
 import lzma
@@ -17,8 +18,7 @@ MAX_ORDER = 10
 
 def load_graphs_from_csv(filename, n=None):
     """The graphs of a list of minimal graphs, `.csv` or `.csv.xz`, with up to `n` vertices if given."""
-    open_file = lzma.open if filename.endswith('.xz') else open
-    with open_file(filename, mode='rt', newline='') as csvfile:
+    with _open_list(filename) as csvfile:
         reader = csv.DictReader(csvfile)
         return [
             Graph(row['graph6'], immutable=True)
@@ -32,16 +32,43 @@ def _graph6_order(graph6):
     return ord(graph6[0]) - 63
 
 
-def _load_graphs_by_width_parameter(n, width_parameter, directory):
-    """The minimal graphs with up to `n` vertices of each value of the parameter."""
-    graphs_by_value = {}
-    for filename in glob.glob(os.path.join(directory, f'{width_parameter}-*.csv*')):
+def count_minimal_graphs(width_parameter, directory=DATA_DIR):
+    """How many minimal graphs there are of each value and order, by (value, order), without loading the graphs.
+
+    It is empty if there are no lists.
+    """
+    counts = collections.Counter()
+    for value, filename in _list_files(width_parameter, directory):
+        with _open_list(filename) as csvfile:
+            for row in csv.DictReader(csvfile):
+                counts[value, _graph6_order(row['graph6'])] += 1
+    return counts
+
+
+def _open_list(filename):
+    open_file = lzma.open if filename.endswith('.xz') else open
+    return open_file(filename, mode='rt', newline='')
+
+
+def _list_files(width_parameter, directory):
+    """The value and the path of each list of minimal graphs. A list that is there compressed and not compressed is only once."""
+    files = {}
+    for filename in sorted(glob.glob(os.path.join(directory, f'{width_parameter}-*.csv*'))):
         match = re.fullmatch(rf'{width_parameter}-(\d+)\.csv(\.xz)?', os.path.basename(filename))
         if match:
-            graphs_by_value[int(match.group(1))] = load_graphs_from_csv(filename, n)
+            files.setdefault(int(match.group(1)), filename)
+    return sorted(files.items())
+
+
+def _load_graphs_by_width_parameter(n, width_parameter, directory):
+    """The minimal graphs with up to `n` vertices of each value of the parameter."""
+    graphs_by_value = {
+        value: load_graphs_from_csv(filename, n)
+        for value, filename in _list_files(width_parameter, directory)
+    }
     if not graphs_by_value:
         raise FileNotFoundError(f'No lists of minimal graphs for {width_parameter} in {directory}')
-    return dict(sorted(graphs_by_value.items()))
+    return graphs_by_value
 
 
 def load_graphs_by_thinness(n=MAX_ORDER, directory=DATA_DIR):

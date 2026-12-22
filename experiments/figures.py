@@ -1,7 +1,7 @@
 r"""Writes the plots and tables of the article from the CSV files of the experiments.
 
     python -m experiments.figures [--comparison FILE] [--rome FILE] [--optimizations FILE]
-        [--time-limit SECONDS] [--output DIRECTORY]
+        [--seen-states FILE] [--minimal-graphs DIRECTORY] [--time-limit SECONDS] [--output DIRECTORY]
 
 Each plot is a `tikzpicture` of pgfplots and each table a `tabular`, without a caption,
 in its own file of the output directory. To use them in the article, add
@@ -28,7 +28,7 @@ import os
 import statistics
 from collections.abc import Callable, Iterable
 
-from experiments import comparison, instances, optimizations
+from experiments import bounds, comparison, instances, optimizations, seen_states
 from experiments.comparison import (
     BRANCH_AND_BOUND,
     DENSITIES,
@@ -45,8 +45,14 @@ from experiments.comparison import (
     TIMEOUT,
     Z3,
 )
+from thinness import data
 
 DEFAULT_OUTPUT = '../article/experiments'
+
+# The connected graphs of each order up to isomorphism (https://oeis.org/A001349).
+CONNECTED_GRAPHS = {
+    1: 1, 2: 1, 3: 2, 4: 6, 5: 21, 6: 112, 7: 853, 8: 11_117, 9: 261_080, 10: 11_716_571, 11: 1_006_700_565,
+}
 
 METHOD_NAMES = {
     BRANCH_AND_BOUND: 'Branch and bound',
@@ -93,7 +99,12 @@ FAMILY_NAMES = {
     'crown': 'Crowns',
     'grid': 'Grids',
     'hypercube': 'Hypercubes',
+    'mycielski': 'Mycielski',
+    'named': 'Named graphs',
+    'rome': 'Rome graphs',
 }
+# The headers of the bounds of `experiments/bounds.py`, which are in the order of `bounds.BOUNDS`.
+BOUND_NAMES = ['Vertex separation, thinness', 'Thinness, proper thinness', 'Heuristic, proper thinness']
 
 # The order of the colors keeps consecutive methods apart for colorblind readers. Each
 # method also has its own mark, for those who print in black and white.
@@ -381,7 +392,7 @@ def instance_figures(rows: list[dict], time_limit: float) -> list[Figure]:
     """A row for each single graph (E3): every method on the families of known thinness, and the branch and bound on the named graphs."""
     by_graph = collections.defaultdict(dict)
     for row in rows:
-        if row['family'] in instances.FAMILIES:
+        if row['family'] in instances.FAMILIES and row['method'] in METHOD_NAMES:
             by_graph[row['problem'], row['family'], row['index']][row['method']] = row
 
     figures = []
@@ -475,6 +486,86 @@ def _time_or_status(row: dict | None) -> str:
     return {TIMEOUT: 'TO', MEMORY: 'MO'}.get(row['status'], '--')
 
 
+def bound_figures(rows: list[dict]) -> list[Figure]:
+    """How close the bounds are to the exact values (E5)."""
+    gaps_by_group = bounds.gaps_by_group(rows)
+    # Without the separate bounds, the thinness alone isn't worth a table.
+    if not any(len(by_bound) == len(bounds.BOUNDS) for by_bound in gaps_by_group.values()):
+        return []
+    lines = []
+    for family in FAMILY_NAMES:
+        for (group_family, series), by_bound in sorted(gaps_by_group.items()):
+            if group_family != family:
+                continue
+            cells = []
+            for bound in bounds.BOUNDS:
+                gaps = by_bound.get(bound)
+                cells += ['--'] * 4 if gaps is None else [
+                    _format_count(len(gaps.differences)), _percentage(gaps.differences.count(0), len(gaps.differences)),
+                    f'{gaps.average:.2f}', str(max(gaps.differences)),
+                ]
+            lines.append([FAMILY_NAMES[family] + (f', $p = {series}$' if family == RANDOM else ''), *cells])
+    return [Figure(
+        'bounds-table',
+        _tabular(
+            'l' + 'rrrr' * len(bounds.BOUNDS),
+            [
+                ['', *(rf'\multicolumn{{4}}{{c}}{{{name}}}' for name in BOUND_NAMES)],
+                ['', *('Graphs', r'$=$ (\%)', 'Avg.', 'Max.') * len(bounds.BOUNDS)],
+            ],
+            lines,
+            rules=[(4 * i + 2, 4 * i + 5) for i in range(len(bounds.BOUNDS))],
+        ),
+        'How close the bounds of the branch and bound algorithms are: the vertex separation and the heuristic are upper bounds, and '
+        'the thinness is a lower bound for the proper thinness. For each one, the graphs for which both the bound and the exact '
+        'value were computed, the percentage of them for which they are equal, and their average and maximum difference.',
+        is_table=True,
+    )]
+
+
+def seen_states_figures(rows: list[dict]) -> list[Figure]:
+    """The time of the branch and bound with smaller tables of seen states (E4)."""
+    problems = [problem for problem in seen_states.GRAPHS if any(row['problem'] == problem for row in rows)]
+    if not problems:
+        return []
+    default = seen_states.configuration_name(*seen_states.CONFIGURATIONS[0])
+    lines = []
+    for max_seen_entries, prefix_fraction in seen_states.CONFIGURATIONS:
+        name = seen_states.configuration_name(max_seen_entries, prefix_fraction)
+        cells = [_format_count(max_seen_entries), f'{prefix_fraction:g}']
+        for problem in problems:
+            graphs = seen_states.rows_by_graph(rows, problem)
+            solved = [graph[name] for graph in graphs if name in graph and _is_solved(graph[name])]
+            cells += [
+                str(len(solved)),
+                *(
+                    _format_ratio(optimizations.mean_ratio(graphs, name, default, measure, 0))
+                    for measure in (optimizations.seconds_of, optimizations.nodes_of)
+                ),
+                _format_mebibytes(max(float(row['peak_memory_mib']) for row in solved)) if solved else '--',
+            ]
+        if prefix_fraction < 1 and lines[-1] is not None and lines[-1][1] == '1':
+            lines.append(None)
+        lines.append(cells)
+    return [Figure(
+        'seen-states-table',
+        _tabular(
+            'rr' + 'rrrr' * len(problems),
+            [
+                ['', '', *(rf'\multicolumn{{4}}{{c}}{{{PROBLEM_NAMES[problem]}}}' for problem in problems)],
+                ['States', 'Prefix', *('Solved', 'Time', 'Nodes', 'MiB') * len(problems)],
+            ],
+            lines,
+            rules=[(4 * i + 3, 4 * i + 6) for i in range(len(problems))],
+        ),
+        'The branch and bound algorithms with at most the given number of seen states, and storing only the prefixes with at most the '
+        f'given fraction of the vertices, on {len(seen_states.GRAPHS[problems[0]])} graphs for each problem. The time and the nodes are '
+        'relative to those of the first row, as the geometric mean over the graphs that both solve. The memory is the maximum over '
+        'the graphs solved.',
+        is_table=True,
+    )]
+
+
 def optimization_figures(rows: list[dict]) -> list[Figure]:
     """The contribution of each rule of the branch and bound (E2)."""
     figures = []
@@ -554,6 +645,41 @@ def _ratio_and_solved(graphs: list[dict[str, dict]], configuration: str) -> str:
     both_run = [rows for rows in graphs if configuration in rows and optimizations.DEFAULT in rows]
     difference = sum(_is_solved(rows[configuration]) - _is_solved(rows[optimizations.DEFAULT]) for rows in both_run)
     return _format_ratio(ratio) + (f'$_{{{difference:+d}}}$' if difference else '')
+
+
+def minimal_graph_figures(directory: str) -> list[Figure]:
+    """The number of minimal graphs of each order and value (E6), from the lists of `minimal_graphs/generate.py`."""
+    counts = {problem: data.count_minimal_graphs(problem, directory) for problem in PROBLEM_NAMES}
+    if not all(counts.values()):
+        return []
+    values = {problem: sorted({value for value, _ in counts[problem]}) for problem in counts}
+    orders = sorted({order for problem in counts for _, order in counts[problem]})
+    columns = [(problem, value) for problem in counts for value in values[problem]]
+    lines = [
+        [str(order), _format_count(CONNECTED_GRAPHS[order]), *(_format_count(counts[problem][value, order]) for problem, value in columns)]
+        for order in orders
+    ]
+    totals = [sum(counts[problem][value, order] for order in orders) for problem, value in columns]
+    rules = []
+    for problem in counts:
+        first = 3 if not rules else rules[-1][1] + 1
+        rules.append((first, first + len(values[problem]) - 1))
+    return [Figure(
+        'minimal-graphs-table',
+        _tabular(
+            'rr' + 'r' * len(columns),
+            [
+                ['', '', *(rf'\multicolumn{{{len(values[problem])}}}{{c}}{{{PROBLEM_NAMES[problem]}}}' for problem in counts)],
+                ['$n$', 'Connected graphs', *(f'${value}$' for _, value in columns)],
+            ],
+            [*lines, None, ['Total', '', *map(_format_count, totals)]],
+            rules=rules,
+        ),
+        f'Minimal graphs with $n \\leq {orders[-1]}$ vertices for each value of the thinness and the proper thinness, up to isomorphism. '
+        'A graph is minimal for a value if it has that value and all its proper induced subgraphs have a smaller one. Minimal graphs '
+        'are connected, so the number of connected graphs is given as a reference. The only minimal graph of value $1$ is $K_1$.',
+        is_table=True,
+    )]
 
 
 def median_seconds(rows: list[dict]) -> float | None:
@@ -785,10 +911,12 @@ if __name__ == '__main__':
     parser.add_argument('--comparison', default=comparison.DEFAULT_OUTPUT, help='the comparison of the methods, on every family but the Rome graphs')
     parser.add_argument('--rome', default=comparison.DEFAULT_OUTPUT, help='the branch and bound on the Rome graphs')
     parser.add_argument('--optimizations', default=optimizations.DEFAULT_OUTPUT)
+    parser.add_argument('--seen-states', default=seen_states.DEFAULT_OUTPUT)
+    parser.add_argument('--minimal-graphs', default=data.DATA_DIR, help='the directory of the lists of minimal graphs')
     parser.add_argument('--time-limit', type=float, default=comparison.DEFAULT_TIME_LIMIT)
     parser.add_argument('--output', default=DEFAULT_OUTPUT)
     arguments = parser.parse_args()
-    for path in sorted({arguments.comparison, arguments.rome, arguments.optimizations}):
+    for path in sorted({arguments.comparison, arguments.rome, arguments.optimizations, arguments.seen_states}):
         if not os.path.exists(path):
             print(f'{path} does not exist, so its plots and tables are left out')
     comparison_rows = comparison.read_rows(arguments.comparison)
@@ -796,6 +924,9 @@ if __name__ == '__main__':
         random_graph_figures(comparison_rows, arguments.time_limit)
         + instance_figures(comparison_rows, arguments.time_limit)
         + rome_figures(comparison.read_rows(arguments.rome), arguments.time_limit)
-        + optimization_figures(optimizations.read_rows(arguments.optimizations)),
+        + optimization_figures(optimizations.read_rows(arguments.optimizations))
+        + seen_states_figures(comparison.read_rows(arguments.seen_states))
+        + bound_figures(comparison_rows + ([] if arguments.rome == arguments.comparison else comparison.read_rows(arguments.rome)))
+        + minimal_graph_figures(arguments.minimal_graphs),
         arguments.output,
     )

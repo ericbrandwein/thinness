@@ -88,11 +88,19 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 ### E6. Minimal graphs up to 11 vertices (our own)
 - Number of minimal graphs for each value of thinness and proper thinness, and the CPU
   time (about 40 CPU minutes for n = 10, 79 CPU hours for n = 11).
-- Removing a vertex can lower the proper thinness by 2.
+- Removing a vertex can lower the proper thinness by 2. So the minimal graphs of proper
+  thinness k + 1 may not be all the minimal forbidden induced subgraphs of the proper
+  k-thin graphs: I?BvUqw]? and IUZurzmmo (n = 10) have proper thinness 5, and are minimal
+  forbidden for the proper 3-thin graphs too.
+- `experiments/figures.py` writes `minimal-graphs-table.tex` from the lists in
+  `data/generated`. Orders 1 to 10 were generated again (2026-12-22, 27 CPU minutes) and are
+  the same graphs as the old lists of the git history. The lists of order 11 aren't in this
+  computer: either copy `thinness-*.csv` and `proper-thinness-*.csv` (or `.csv.xz`) there,
+  or resume with `python -m minimal_graphs.generate 11`, which only does order 11.
 
 ### Validation (all experiments)
-- All methods give the same value on every instance they solve. Certificates are checked
-  with `verify_solution`.
+- All methods give the same value on every instance they solve. The solutions of the B&B
+  are checked with `verify_solution` (code task 16).
 
 ## Code to write
 
@@ -175,12 +183,25 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
    - Each cumulative step is compared with the previous one, not with the default: each
      step solves different graphs, and solving one more hard graph would make a step look
      slower.
-13. [ ] Bound quality script (E5): vertex separation against thinness, thinness and the
-   heuristic bound against proper thinness.
+13. [x] Bound quality (E5): `comparison.py` has the methods `vertex-separation` and
+   `heuristic`, which only run when `--methods` names them, and `python -m experiments.bounds`
+   compares them, and the thinness, with the exact values in the same file. After E1 and
+   the single graphs, it only needs the two bounds:
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --methods vertex-separation heuristic --families random grid complement-of-kK2 mycielski crown hypercube named --graphs-per-size 50 --memory-limit 6 --jobs 1`
 
 14. [x] The B&B without one rule on the Rome graphs: `comparison.py` has the methods
    `branch-and-bound-without-<RULE>`, which only run when `--methods` names them,
    `--rome-max-size`, and a summary that compares them with the default on the same graphs.
+
+15. [x] E4: `experiments/seen_states.py`, tables of 1000 to 16 million states, and storing
+   only the prefixes of up to 1/4, 1/2 and 3/4 of the vertices, on 6 graphs for each problem
+   that take the default from 0.5 to 10 s. At most 2 hours:
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.seen_states`
+16. [x] Certificates: `experiments/certificates.py` solves again every graph that the B&B
+   solved in E1, E2 and E3, now asking for the solution, and checks it. Its times don't
+   matter, so it runs with 4 jobs, after the other experiments. Trial on the 215 graphs of
+   E2 (2026-12-22): 214 correct, and a tree with 200 vertices that didn't finish in 60 s.
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 pipenv run python -m experiments.certificates`
 
 ## Article work the write-up depends on
 - [ ] Intro TODO in `main.tex`: the formulation is Brito's and the code is ours, so say
@@ -338,5 +359,5 @@ files.
 5. Run E1, then the single graphs (code task 11), then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
    the same command.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --graphs-per-size 50 --memory-limit 6 --jobs 1`
-6. Meanwhile, without running anything heavy next to them: the bound quality script (13).
-   Then the best solution on timeout (3), which changes the B&B, for E5.
+6. Run the bounds (13), E4 (15), and at the end the certificates (16).
+7. Then the best solution on timeout (3), which changes the B&B, for E5.

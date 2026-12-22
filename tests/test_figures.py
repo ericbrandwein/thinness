@@ -1,3 +1,4 @@
+import lzma
 import os
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from experiments.figures import (
     RULE_NAMES,
     _quartiles,
     instance_figures,
+    minimal_graph_figures,
     median_seconds,
     optimization_figures,
     random_graph_figures,
@@ -99,6 +101,19 @@ class TestFigures(unittest.TestCase):
         self.assertIn(r'$6 \times 6$ grid & 36 & 60 & 4 & 0.500 & MO & 3\,647.89 & 244.20 \\', table)
         self.assertIn(r'$7 \times 7$ grid & 36 & 60 & -- & -- & -- &  &  \\', table)
         self.assertIn(r'Wells & 36 & 60 & -- & TO \\', figures['named-graphs-table-1'])
+
+    def test_minimal_graphs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(minimal_graph_figures(directory), [])
+            # The cycle with 4 vertices, and the claw and two graphs with 5 vertices, one of the lists compressed.
+            with open(os.path.join(directory, 'thinness-2.csv'), 'w') as file:
+                file.write('graph6\nC]\n')
+            with lzma.open(os.path.join(directory, 'proper-thinness-2.csv.xz'), 'wt') as file:
+                file.write('graph6\nCF\nDUW\nDDW\n')
+            table, = minimal_graph_figures(directory)
+        self.assertIn(r'4 & 6 & 1 & 1 \\', table.content)
+        self.assertIn(r'5 & 21 & 0 & 2 \\', table.content)
+        self.assertIn(r'Total &  & 1 & 3 \\', table.content)
 
     def test_write_figures(self):
         rows = [

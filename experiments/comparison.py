@@ -16,6 +16,10 @@ one of its default optimizations. The summary compares it with the default on th
 graphs. `experiments/optimizations.py` does this for every optimization, but not on the
 Rome graphs, and one run at a time.
 
+The methods `vertex-separation` and `heuristic` are the upper bounds for the thinness and
+the proper thinness, which can be larger than them. They also only run with --methods, and
+`experiments/bounds.py` compares them with the values of the branch and bound.
+
 The families are random graphs G(n, p), with p = 0.1, ..., 0.9, and the Rome graphs,
 which must be downloaded first with `python -m experiments.datasets rome`. Each
 random graph is generated with its own fixed seed, so the graphs are the same every
@@ -71,6 +75,7 @@ from collections.abc import Callable, Iterable, Iterator
 
 from cysignals.alarm import AlarmInterrupt, alarm, cancel_alarm
 from sage.graphs.graph import Graph
+from sage.graphs.graph_decompositions.vertex_separation import vertex_separation
 from sage.graphs.graph_generators import graphs
 from sage.misc.randstate import set_random_seed
 
@@ -80,6 +85,7 @@ from experiments.measurements import PeakMemory, check_same_columns, check_same_
 from proper_thinness import optimizations as proper_thinness_optimizations
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from proper_thinness.dynamic_programming_64 import calculate_proper_thinness_with_dynamic_programming
+from proper_thinness.heuristic import heuristic_solution
 from thinness import optimizations as thinness_optimizations
 from thinness.branch_and_bound import DEFAULT_MAX_SEEN_ENTRIES, calculate_thinness
 from thinness.dynamic_programming_64 import calculate_thinness_with_dynamic_programming
@@ -92,6 +98,8 @@ DYNAMIC_PROGRAMMING = 'dynamic-programming'
 Z3 = 'z3'
 OPTIMATHSAT = 'optimathsat'
 ORDER_ENUMERATION = 'order-enumeration'
+VERTEX_SEPARATION = 'vertex-separation'
+HEURISTIC = 'heuristic'
 
 OK = 'ok'
 TIMEOUT = 'timeout'
@@ -151,6 +159,26 @@ def _z3_proper_thinness(graph: Graph, statistics: dict) -> int:
     return Z3ProperThinnessSolver(graph.order()).solve(graph).thinness
 
 
+def _vertex_separation_bound(graph: Graph, statistics: dict) -> int:
+    """The upper bound for the thinness from the vertex separation, which is 0 only for the graphs without edges."""
+    return max(1, *(int(vertex_separation(component)[0]) for component in _components(graph)))
+
+
+def _heuristic_bound(graph: Graph, statistics: dict) -> int:
+    """The upper bound of the branch and bound for the proper thinness, which also tries the order of the thinness solution."""
+    return max(
+        heuristic_solution(component, [calculate_thinness(component, certificate=True).order]).thinness
+        for component in _components(graph)
+    )
+
+
+def _components(graph: Graph) -> list[Graph]:
+    components = [graph.subgraph(component, immutable=False) for component in graph.connected_components(sort=False)]
+    for component in components:
+        component.relabel()
+    return components
+
+
 def _order_enumeration_thinness(graph: Graph, statistics: dict) -> int:
     return thinness_by_order_enumeration(graph)
 
@@ -194,6 +222,15 @@ VARIANTS = {
     THINNESS: _branch_and_bound_variants(_branch_and_bound_thinness, thinness_optimizations),
     PROPER_THINNESS: _branch_and_bound_variants(_branch_and_bound_proper_thinness, proper_thinness_optimizations),
 }
+
+# Upper bounds that aren't always the exact value, to measure how good they are. They only run if --methods has them.
+BOUNDS = {
+    THINNESS: {VERTEX_SEPARATION: _vertex_separation_bound},
+    PROPER_THINNESS: {HEURISTIC: _heuristic_bound},
+}
+
+# Every method, including those that only run if --methods has them.
+ALL_METHODS = {problem: METHODS[problem] | VARIANTS[problem] | BOUNDS[problem] for problem in METHODS}
 
 RANDOM = 'random'
 ROME = 'rome'
@@ -256,6 +293,8 @@ class Run:
     problem: str
     method: str
     case: Case
+    # What to run, if it isn't the method with that name.
+    solver: Callable[[Graph, dict], int] | None = None
 
     def key(self) -> tuple[str, ...]:
         return self.problem, *self.case.key(), self.method
@@ -264,16 +303,16 @@ class Run:
         return self.problem, self.case.family, _series_key(self.case.series), self.method
 
 
-def solve(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
+def solve(solver: Callable[[Graph, dict], int], graph: Graph, time_limit: float) -> dict:
     """The status, the value found, the seconds and CPU seconds taken, and the statistics of the search.
 
     A run shorter than MIN_MEASURED_SECONDS is repeated, and the shortest is kept.
     """
-    result = _solve_once(problem, method, graph, time_limit)
+    result = _solve_once(solver, graph, time_limit)
     total_seconds = result['seconds']
     repetitions = 1
     while result['status'] == OK and total_seconds < MIN_MEASURED_SECONDS and repetitions < MAX_REPETITIONS:
-        repetition = _solve_once(problem, method, graph, time_limit)
+        repetition = _solve_once(solver, graph, time_limit)
         total_seconds += repetition['seconds']
         repetitions += 1
         if repetition['seconds'] < result['seconds']:
@@ -281,14 +320,14 @@ def solve(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
     return result
 
 
-def _solve_once(problem: str, method: str, graph: Graph, time_limit: float) -> dict:
+def _solve_once(solver: Callable[[Graph, dict], int], graph: Graph, time_limit: float) -> dict:
     value = ''
     statistics = {}
     memory = PeakMemory()
     start, cpu_start = time.perf_counter(), _cpu_seconds()
     alarm(time_limit)
     try:
-        value = (METHODS[problem] | VARIANTS[problem])[method](graph, statistics)
+        value = solver(graph, statistics)
         status = OK
     except AlarmInterrupt:
         status = TIMEOUT
@@ -317,12 +356,12 @@ def _cpu_seconds() -> float:
     return time.process_time() + children.ru_utime + children.ru_stime
 
 
-def _solve_in_child(connection, problem: str, method: str, graph: Graph, time_limit: float, memory_limit_gib: float):
+def _solve_in_child(connection, run: Run, time_limit: float, memory_limit_gib: float):
     _limit_memory(memory_limit_gib)
     # Z3 crashes when it runs out of memory. Without this, the crash handler runs gdb and writes a log.
     os.environ['CYSIGNALS_CRASH_QUIET'] = 'yes'
     try:
-        result = solve(problem, method, graph, time_limit)
+        result = solve(run.solver or ALL_METHODS[run.problem][run.method], run.case.graph, time_limit)
     except Exception as error:
         result = {'status': ERROR, 'error': repr(error)}
     connection.send(result)
@@ -372,7 +411,7 @@ def run(
         Run(problem, method, case)
         for problem in problems
         for case in generate_cases(problem, families, graphs_per_size, rome_per_size, rome_directory, rome_max_size)
-        for method in (METHODS[problem] if methods is None else METHODS[problem] | VARIANTS[problem])
+        for method in (METHODS[problem] if methods is None else ALL_METHODS[problem])
         if methods is None or method in methods
     )
     pending = collections.deque(run for run in pending if run.key() not in done)
@@ -440,7 +479,7 @@ def execute(
                 receiving, sending = context.Pipe(duplex=False)
                 process = context.Process(
                     target=_solve_in_child,
-                    args=(sending, next_run.problem, next_run.method, next_run.case.graph, time_limit, memory_limit_gib),
+                    args=(sending, next_run, time_limit, memory_limit_gib),
                 )
                 process.start()
                 sending.close()
@@ -525,7 +564,10 @@ def summarize(output: str):
         graph_keys = [key for key in by_graph if key[0] == problem]
         if not graph_keys:
             continue
-        mismatches = [key for key in graph_keys if len({row['value'] for row in by_graph[key].values() if row['status'] == OK}) > 1]
+        mismatches = [
+            key for key in graph_keys
+            if len({row['value'] for method, row in by_graph[key].items() if method not in BOUNDS[problem] and row['status'] == OK}) > 1
+        ]
         print(f'\n{problem}: {len(graph_keys)} graphs, {len(mismatches)} where the methods disagree')
         for key in mismatches:
             values = {method: row['value'] for method, row in by_graph[key].items() if row['status'] == OK}
@@ -533,7 +575,7 @@ def summarize(output: str):
         for key, method, value, known_value in wrong_values(problem, by_graph, graph_keys):
             print(f'  {key}: {method} gives {value}, but the known value is {known_value}')
 
-        methods = [method for method in METHODS[problem] | VARIANTS[problem] if any(method in by_graph[key] for key in graph_keys)]
+        methods = [method for method in ALL_METHODS[problem] if any(method in by_graph[key] for key in graph_keys)]
         groups = collections.defaultdict(list)
         for key in graph_keys:
             _, family, series, size, _ = key
@@ -562,7 +604,7 @@ def wrong_values(problem: str, by_graph: dict, graph_keys: list) -> Iterator[tup
             continue
         known_value = instances.find(family, index).known_values.get(problem)
         for method, row in by_graph[key].items():
-            if known_value is not None and row['status'] == OK and int(row['value']) != known_value:
+            if known_value is not None and method not in BOUNDS[problem] and row['status'] == OK and int(row['value']) != known_value:
                 yield key, method, int(row['value']), known_value
 
 
@@ -640,8 +682,8 @@ if __name__ == '__main__':
     parser.add_argument('--problems', nargs='+', choices=list(METHODS), default=list(METHODS))
     parser.add_argument(
         '--methods', nargs='+', metavar='METHOD',
-        choices=sorted({method for methods in [*METHODS.values(), *VARIANTS.values()] for method in methods}),
-        help=f'{", ".join(METHODS[THINNESS])}, or {BRANCH_AND_BOUND}-without-OPTIMIZATION; all but the last by default',
+        choices=sorted({method for methods in ALL_METHODS.values() for method in methods}),
+        help=f'{", ".join(METHODS[THINNESS])}, by default; also {BRANCH_AND_BOUND}-without-OPTIMIZATION, {VERTEX_SEPARATION} and {HEURISTIC}',
     )
     parser.add_argument('--families', nargs='+', choices=FAMILIES, default=[RANDOM])
     parser.add_argument('--graphs-per-size', type=int, default=DEFAULT_GRAPHS_PER_SIZE, help='random graphs for each size and density')
