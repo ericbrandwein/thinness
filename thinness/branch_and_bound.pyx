@@ -49,6 +49,8 @@ def calculate_thinness(
     if statistics is not None:
         statistics['nodes'] = 0
         statistics['seen_states'] = 0
+    if graph.order() == 0:
+        return ConsistentSolution([], []) if certificate else 0
     if optimizations & Optimization.COMPONENTS:
         # Largest first, as they are the most likely to have the largest thinness.
         components = [
@@ -269,6 +271,8 @@ cdef class _Context:
         int max_seen_entries,
         int optimizations,
     ):
+        # Bitsets can't be empty, which matters when no part is allowed.
+        max_parts = max(max_parts, 1)
         dense_graph_init(self.graph, graph)
 
         cdef int n = self.graph.n_cols
@@ -300,7 +304,7 @@ cdef class _Context:
         bitset_init(self.ignored_vertices, n)
         # Scratch sets of the greedy step, which never runs while another one does.
         bitset_init(self.greedy_changed_vertices, n)
-        bitset_init(self.greedy_changed_parts, max(max_parts, 1))
+        bitset_init(self.greedy_changed_parts, max_parts)
         bitset_init(self.greedy_candidates, n)
 
         self.seen_states = SeenStates(self.all_vertices.limbs, max_parts, max_seen_entries)

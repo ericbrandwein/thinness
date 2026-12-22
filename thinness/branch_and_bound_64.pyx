@@ -87,7 +87,7 @@ cdef int search_words(
     """Same as `search`, for a graph given by the neighbors of each vertex, without the solution.
 
     `canonical_vertices` has one vertex of each orbit of the automorphism group.
-    Every optimization is enabled.
+    It uses the default optimizations.
     """
     cdef _Context ctx = _Context(n, upper_bound, max_prefix_length, max_seen_entries, _DEFAULT_OPTIMIZATIONS)
     memcpy(ctx.graph, graph, n * sizeof(uint64_t))

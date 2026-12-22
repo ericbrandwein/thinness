@@ -18,13 +18,14 @@ class SolvedGraph:
 
 @dataclass
 class SolvedGraphs:
-    graphs: list[int, set[SolvedGraph]]
+    # The solved graphs of each order, by canonical label.
+    graphs: list[dict[str, SolvedGraph]]
 
     def __init__(self, number_of_vertices):
-        self.graphs = [set() for _ in range(number_of_vertices + 1)]
+        self.graphs = [{} for _ in range(number_of_vertices + 1)]
 
     def add(self, graph: SolvedGraph, number_of_vertices: int):
-        self.graphs[number_of_vertices].add(graph)
+        self.graphs[number_of_vertices][graph.canonical_label] = graph
     
     def contains(self, canonical_label: str, number_of_vertices: int):
         return canonical_label in self.graphs[number_of_vertices]
@@ -95,7 +96,7 @@ def solve_graphs(number_of_vertices):
     graph = ExtendableGraph()
     solved_graphs = SolvedGraphs(number_of_vertices)
     backtrack_graphs(solver, graph, number_of_vertices, solved_graphs)
-    return solved_graphs.graphs[number_of_vertices]
+    return set(solved_graphs.graphs[number_of_vertices].values())
 
 
 def backtrack_graphs(

@@ -34,7 +34,8 @@ with the known ones, for the graphs that have them.
 Each run is done in its own process, which is killed if it doesn't finish within
 the time limit. Runs shorter than a tenth of a second are repeated, and the
 shortest time is recorded. On random graphs, once a method times out or runs out of
-memory on a density, it isn't run on its larger graphs, which are recorded as skipped.
+memory on at least half of the graphs of a size and density, it isn't run on the larger
+ones of that density, which are recorded as skipped.
 The same happens in the families where each graph is an induced subgraph of the next
 ones, which are all those of single graphs but the grids and the named graphs, except
 for the branch and bound. With --jobs,
@@ -78,10 +79,11 @@ from sage.graphs.graph import Graph
 from sage.graphs.graph_decompositions.vertex_separation import vertex_separation
 from sage.graphs.graph_generators import graphs
 from sage.misc.randstate import set_random_seed
+from z3 import Z3Exception
 
 from experiments import datasets, instances
 from experiments.instances import PROPER_THINNESS, THINNESS
-from experiments.measurements import PeakMemory, check_same_columns, check_same_settings, resident_memory_mib
+from experiments.measurements import PeakMemory, UnsolvedSizes, check_same_columns, check_same_settings, resident_memory_mib
 from proper_thinness import optimizations as proper_thinness_optimizations
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from proper_thinness.dynamic_programming_64 import calculate_proper_thinness_with_dynamic_programming
@@ -333,11 +335,14 @@ def _solve_once(solver: Callable[[Graph, dict], int], graph: Graph, time_limit: 
         status = TIMEOUT
     except MemoryError:
         status = MEMORY
-    except Exception:
+    except Exception as error:
+        if isinstance(error, Z3Exception) and 'out of memory' in str(error):
+            status = MEMORY
         # ctypes raises its own exception if the alarm interrupts it while Z3 builds the formula.
-        if time.perf_counter() - start < time_limit:
+        elif time.perf_counter() - start >= time_limit:
+            status = TIMEOUT
+        else:
             raise
-        status = TIMEOUT
     finally:
         cancel_alarm()
     return {
@@ -362,6 +367,9 @@ def _solve_in_child(connection, run: Run, time_limit: float, memory_limit_gib: f
     os.environ['CYSIGNALS_CRASH_QUIET'] = 'yes'
     try:
         result = solve(run.solver or ALL_METHODS[run.problem][run.method], run.case.graph, time_limit)
+    except MemoryError:
+        # There can be too little memory left even to measure the run.
+        result = {'status': MEMORY}
     except Exception as error:
         result = {'status': ERROR, 'error': repr(error)}
     connection.send(result)
@@ -402,19 +410,22 @@ def run(
     rows = read_rows(output)
     check_same_settings(output, rows, {'max_seen_entries': DEFAULT_MAX_SEEN_ENTRIES, 'memory_limit_gib': memory_limit_gib})
     done = {_row_key(row) for row in rows}
-    # The smallest size at which each method timed out or ran out of memory on each series, for the families that skip larger graphs.
-    timed_out_at = {}
-    for row in rows:
-        _record_timeout(timed_out_at, row)
-
-    pending = collections.deque(
+    runs = [
         Run(problem, method, case)
         for problem in problems
         for case in generate_cases(problem, families, graphs_per_size, rome_per_size, rome_directory, rome_max_size)
         for method in (METHODS[problem] if methods is None else ALL_METHODS[problem])
         if methods is None or method in methods
-    )
-    pending = collections.deque(run for run in pending if run.key() not in done)
+    ]
+    unsolved_sizes = UnsolvedSizes((run.series_key(), run.case.size) for run in runs)
+
+    def record_if_unsolved(row: dict):
+        if row['status'] in (TIMEOUT, MEMORY):
+            unsolved_sizes.record((row['problem'], row['family'], row['series'], row['method']), int(row['size']))
+
+    for row in rows:
+        record_if_unsolved(row)
+    pending = [run for run in runs if run.key() not in done]
     print(f'{len(pending)} runs to do', flush=True)
 
     is_new_file = not os.path.exists(output)
@@ -424,14 +435,14 @@ def run(
             writer.writeheader()
 
         def skip(run: Run) -> bool:
-            return _skips_larger_graphs(run.case.family, run.method) and run.case.size > timed_out_at.get(run.series_key(), math.inf)
+            return _skips_larger_graphs(run.case.family, run.method) and unsolved_sizes.is_skipped(run.series_key(), run.case.size)
 
         def finish(run: Run, result: dict):
             row = _row(run, result)
             row['memory_limit_gib'] = memory_limit_gib
             if run.method.startswith(BRANCH_AND_BOUND):
                 row['max_seen_entries'] = DEFAULT_MAX_SEEN_ENTRIES
-            _record_timeout(timed_out_at, row)
+            record_if_unsolved(row)
             writer.writerow(row)
             file.flush()
             print_result(run, result)
@@ -530,12 +541,6 @@ def _skips_larger_graphs(family: str, method: str) -> bool:
     if family == RANDOM:
         return True
     return family in instances.FAMILIES and instances.FAMILIES[family].is_nested and not method.startswith(BRANCH_AND_BOUND)
-
-
-def _record_timeout(timed_out_at: dict, row: dict):
-    if _skips_larger_graphs(row['family'], row['method']) and row['status'] in (TIMEOUT, MEMORY):
-        series_key = (row['problem'], row['family'], row['series'], row['method'])
-        timed_out_at[series_key] = min(timed_out_at.get(series_key, math.inf), int(row['size']))
 
 
 def _row(run: Run, result: dict) -> dict:

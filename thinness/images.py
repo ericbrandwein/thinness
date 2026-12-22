@@ -1,4 +1,4 @@
-import data
+from thinness import data
 
 GRAPH_IMAGES_DIR = 'data/images/'
 IMAGE_CSV_COLUMN_NAME = 'image'

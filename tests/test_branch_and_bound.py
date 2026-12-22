@@ -148,6 +148,13 @@ class TestBranchAndBound(unittest.TestCase):
     def test_thinness_of_graph_with_more_than_64_vertices(self):
         self._assert_thinness_of_graph(graphs.CycleGraph(70), 2)
 
+    def test_smallest_upper_bound_of_graph_with_more_than_64_vertices(self):
+        self.assertEqual(calculate_thinness(graphs.CycleGraph(70), upper_bound=1), 1)
+
+    def test_thinness_of_empty_graph(self):
+        self._assert_thinness_of_graph(Graph(), 0)
+        self._assert_thinness_with_optimizations(Graph(), 0, Optimization(0))
+
     def test_thinness_of_join(self):
         graph = Graph('GCOf?w')
         self._assert_thinness_of_graph(graph, 2)

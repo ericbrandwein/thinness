@@ -9,8 +9,8 @@ with each one that isn't a default, and without any optimization. It is also sol
 with the cumulative configurations, which add the default optimizations one at a
 time in the order of the article. Each run is written as a row of the output CSV file. A
 run that takes longer than the time limit is stopped. The graphs of each series
-grow in size, and once a configuration times out on a series, it isn't run on
-its larger graphs, which are recorded as skipped.
+grow in size, and once a configuration times out on at least half of the graphs of a
+size, it isn't run on the larger ones of the series, which are recorded as skipped.
 
 Runs already in the output file are not repeated, so an interrupted experiment
 resumes where it stopped. Each graph is generated with its own fixed seed, so
@@ -50,7 +50,7 @@ from sage.misc.prandom import randint, random
 from sage.misc.randstate import set_random_seed
 
 from experiments.instances import complement_of_matching, crown_graph
-from experiments.measurements import PeakMemory, check_same_columns, check_same_settings
+from experiments.measurements import PeakMemory, UnsolvedSizes, check_same_columns, check_same_settings
 from proper_thinness import optimizations as proper_thinness_optimizations
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from thinness import optimizations as thinness_optimizations
@@ -286,17 +286,29 @@ def warm_up(problem: str):
         SOLVERS[problem](graphs.PetersenGraph(), optimizations=optimizations)
 
 
+def unsolved_sizes_of(rows: list[dict]) -> UnsolvedSizes:
+    """The sizes from which each configuration isn't run on each series, given the runs already done."""
+    unsolved_sizes = UnsolvedSizes(
+        ((problem, family_name, _series_key(series), name), size)
+        for problem in SOLVERS
+        for family_name, family in FAMILIES.items()
+        for series in family.series
+        for size in family.sizes[problem]
+        for name, _ in configurations(problem)
+        for _ in range(family.graphs_per_size)
+    )
+    for row in rows:
+        if row['status'] == TIMEOUT:
+            unsolved_sizes.record((row['problem'], row['family'], row['series'], row['configuration']), int(row['size']))
+    return unsolved_sizes
+
+
 def run(problems: list[str], families: list[str], time_limit: float, max_seen_entries: int, output: str):
     check_same_columns(output, COLUMNS)
     rows = read_rows(output)
     check_same_settings(output, rows, {'max_seen_entries': max_seen_entries})
     done = {_run_key(row) for row in rows}
-    # The smallest size at which each configuration timed out on each series.
-    timed_out_at = {}
-    for row in rows:
-        if row['status'] != OK:
-            series_key = (row['problem'], row['family'], row['series'], row['configuration'])
-            timed_out_at[series_key] = min(timed_out_at.get(series_key, math.inf), int(row['size']))
+    unsolved_sizes = unsolved_sizes_of(rows)
 
     is_new_file = not os.path.exists(output)
     with open(output, 'a', newline='') as file:
@@ -311,14 +323,14 @@ def run(problems: list[str], families: list[str], time_limit: float, max_seen_en
                     if (problem, *case.key(), name) in done:
                         continue
                     series_key = (problem, case.family, _series_key(case.series), name)
-                    if case.size > timed_out_at.get(series_key, math.inf):
+                    if unsolved_sizes.is_skipped(series_key, case.size):
                         result = {'status': SKIPPED}
                     else:
                         result = solve(problem, case.graph, optimizations, time_limit, max_seen_entries)
                     if result['status'] == OK:
                         values.add(result['value'])
                     elif result['status'] == TIMEOUT:
-                        timed_out_at[series_key] = min(timed_out_at.get(series_key, math.inf), case.size)
+                        unsolved_sizes.record(series_key, case.size)
                     writer.writerow({
                         'problem': problem,
                         'family': case.family,

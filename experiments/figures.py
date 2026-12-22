@@ -253,7 +253,8 @@ def _methods_table(problem: str, rows: list[dict], methods: list[str], sizes: li
             rules=[(2 * i + 2, 2 * i + 3) for i in range(len(methods))],
         ),
         f'Graphs for which each method computes the {PROBLEM_NAMES[problem].lower()} within the limits of time and memory, '
-        'and its median time in seconds, on the random graphs of every density. The methods are the branch and bound (B\\&B), the '
+        'and its median time in seconds, on the random graphs of every density. Once a method fails on at least half of the '
+        'graphs of a size and density, the larger ones of that density count as not solved. The methods are the branch and bound (B\\&B), the '
         'dynamic programming (DP), the SMT formulation with each solver, and trying every order of the vertices (Orders).',
         is_table=True,
     )
@@ -603,7 +604,8 @@ def optimization_figures(rows: list[dict]) -> list[Figure]:
                 _tabular('lrrr', [['Rules', 'Solved', 'Time', 'Nodes']], lines),
                 f'The branch and bound for {name} as its rules are added one at a time, so the last row has all of them, on '
                 f'{len(by_graph)} graphs. The time and the nodes searched are relative to those of the previous row, as the geometric '
-                'mean over the graphs that both solve. The time leaves out the graphs that both solve in less than '
+                'mean over the graphs that both solve. Once some rules fail on at least half of the graphs of a size, the larger ones of '
+                'that family count as not solved. The time leaves out the graphs that both solve in less than '
                 f'{optimizations.MIN_SECONDS_FOR_RATIOS:g} seconds.',
                 is_table=True,
             ))

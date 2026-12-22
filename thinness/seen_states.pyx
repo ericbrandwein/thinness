@@ -1,5 +1,6 @@
 from libc.string cimport memcmp, memcpy
 from cysignals.memory cimport sig_calloc, sig_free, sig_malloc, sig_realloc
+from cysignals.signals cimport sig_block, sig_unblock
 from sage.libs.gmp.types cimport mp_limb_t
 
 
@@ -23,6 +24,9 @@ cdef class SeenStates:
     Once it has `max_size` states, no more are added. If there is no memory for
     more states before that, `max_size` is lowered to the states it has, as trying
     to get the memory again for each new state is slow.
+
+    The search can be interrupted at any point, for example by an alarm. Signals are
+    blocked while the table grows, so that it never points to memory already freed.
     """
 
     def __cinit__(self, size_t words, int max_parts, size_t max_size, int sets_per_part=1):
@@ -156,11 +160,19 @@ cdef class SeenStates:
             return True
         if self.size >= self.max_size:
             return False
-        if self.keys_used + key_words > self.keys_capacity and not self._grow_keys():
-            self.max_size = self.size
-            return False
+        cdef bint grown
+        if self.keys_used + key_words > self.keys_capacity:
+            sig_block()
+            grown = self._grow_keys()
+            sig_unblock()
+            if not grown:
+                self.max_size = self.size
+                return False
         if 2 * (self.size + 1) > self.capacity:
-            if not self._grow():
+            sig_block()
+            grown = self._grow()
+            sig_unblock()
+            if not grown:
                 self.max_size = self.size
                 return False
             slot = self._find_slot(hash, self.key, key_words)
@@ -193,7 +205,7 @@ cdef class SeenStates:
         return 1 + self.words * (1 + self.sets_per_part * key[0])
 
     cdef bint _grow(self) noexcept:
-        """Double the capacity. Returns False if there is no memory for it."""
+        """Double the capacity. Returns False if there is no memory for it. Signals must be blocked."""
         cdef size_t new_capacity = 2 * self.capacity
         cdef uint64_t* new_slots = <uint64_t*>sig_calloc(2 * new_capacity, sizeof(uint64_t))
         if new_slots == NULL:
@@ -216,7 +228,7 @@ cdef class SeenStates:
         return True
 
     cdef bint _grow_keys(self) noexcept:
-        """Double the space for keys. Returns False if there is no memory for it."""
+        """Double the space for keys. Returns False if there is no memory for it. Signals must be blocked."""
         cdef size_t new_capacity = 2 * self.keys_capacity
         cdef uint64_t* new_keys = <uint64_t*>sig_realloc(self.keys, new_capacity * sizeof(uint64_t))
         if new_keys == NULL:

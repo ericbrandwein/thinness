@@ -2,8 +2,19 @@ import unittest
 
 from cysignals.alarm import AlarmInterrupt
 from sage.graphs.graph_generators import graphs
+from z3 import Z3Exception
 
-from experiments.comparison import BOUNDS, BRANCH_AND_BOUND, METHODS, PROPER_THINNESS, THINNESS, TIMEOUT, VARIANTS, solve
+from experiments.comparison import (
+    BOUNDS,
+    BRANCH_AND_BOUND,
+    MEMORY,
+    METHODS,
+    PROPER_THINNESS,
+    THINNESS,
+    TIMEOUT,
+    VARIANTS,
+    solve,
+)
 from proper_thinness.branch_and_bound import calculate_proper_thinness
 from proper_thinness.optimizations import DEFAULT_OPTIMIZATIONS, Optimization
 
@@ -52,6 +63,13 @@ class TestSolve(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             solve(fail, graphs.PetersenGraph(), 10)
+
+
+    def test_z3_without_memory(self):
+        def fail(graph, statistics):
+            raise Z3Exception(b'out of memory')
+
+        self.assertEqual(solve(fail, graphs.PetersenGraph(), 10)['status'], MEMORY)
 
 
 class TestBounds(unittest.TestCase):

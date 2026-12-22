@@ -12,6 +12,9 @@ from proper_thinness.optimizations import ALL_OPTIMIZATIONS, Optimization
 from thinness.z3 import Z3ProperThinnessSolver
 from proper_thinness.verify import verify_solution
 
+NO_LOWER_BOUND = ALL_OPTIMIZATIONS & ~Optimization.THINNESS_LOWER_BOUND
+
+
 class TestBranchAndBound(unittest.TestCase):
     def _assert_proper_thinness_of_graph(self, graph: Graph, expected_proper_thinness: int):
         actual_proper_thinness = calculate_proper_thinness(graph)
@@ -34,6 +37,14 @@ class TestBranchAndBound(unittest.TestCase):
         solution = calculate_proper_thinness(graph, certificate=True, optimizations=optimizations)
         self.assertEqual(solution.thinness, expected_proper_thinness)
         self.assertTrue(verify_solution(graph, solution))
+
+    def test_proper_thinness_of_empty_graph(self):
+        self._assert_proper_thinness_of_graph(Graph(), 0)
+        self._assert_proper_thinness_with_optimizations(Graph(), 0, Optimization(0))
+
+    def test_smallest_upper_bound_of_graph_with_more_than_64_vertices(self):
+        # The heuristic finds 2 classes, and the lower bound is 1.
+        self.assertEqual(calculate_proper_thinness(graphs.StarGraph(69), upper_bound=1, optimizations=NO_LOWER_BOUND), 1)
 
     def test_proper_thinness_of_K1(self):
         self._assert_proper_thinness_of_graph(Graph(1), 1)

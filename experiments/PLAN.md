@@ -239,9 +239,11 @@ graphs solved.
   method's limit, which take the full 60 s. Going to 100 later is free: the seed of each
   graph depends only on (density, n, index) and the script resumes from the CSV, so only
   the indices 50 to 99 would run, and the first 50 stay the same graphs.
-- In E1, plot the fraction of graphs solved per size next to the average time. Once one
-  graph of a size times out, the method skips the larger sizes of that density, and the
-  average over the solved graphs alone underestimates the time at the last sizes.
+- In E1, plot the fraction of graphs solved per size next to the median time. Once a method
+  times out or runs out of memory on at least half of the graphs of a size, it skips the
+  larger sizes of that density, which count as not solved (changed 2026-12-22, before any
+  run of E1: it used to skip them after a single timeout). E2 has the same rule now, see
+  "Experiments to run again".
 - Rome graphs: 6 parallel jobs, one per physical core, not 12 (hyperthreads sharing a core
   slow down much more). What matters there is which graphs are solved and the shape of the
   log-scale time plots, and the runs are bimodal (solved in under 4 s or not in 600 s), so
@@ -308,6 +310,11 @@ graphs solved.
   more graphs, and 3 more cographs time out. To decide after running the proper thinness
   Rome sample without it.
 
+- The limit of 1.5 GiB per run also limits the table of seen states: in the Rome sample,
+  most proper thinness timeouts stopped at 8,388,608 states (2^23) and not at 16 million, as
+  there was no memory to double the table. If the final Rome run uses it, the article must
+  say so. A full table of 16 million took up to 2.7 GiB in E2, so the 6 GiB of E1 are enough.
+
 ## Experiments to run again
 No result so far is final: every experiment runs again on the final code, from fresh CSV
 files.
@@ -337,6 +344,15 @@ files.
   solved from no rules to all of them: thinness 56, 94 (seen states), 97, 100, 115 (Greedy
   Placement), 115, 120, 120, 120 of 121; proper thinness 64, 83 (seen states), 86, 93
   (heuristic upper bound), 93, 93, 95 (Strong Greedy Placement), 95, 95, 95 of 100.
+- [ ] E2, the runs skipped after a single timeout: 63 of the 224 skipped runs came after a size
+  where the configuration solved 2 of the 3 graphs, so the slower configurations seemed to
+  solve fewer graphs than they do. The script now skips the larger sizes only after failing
+  on at least half of the graphs of a size, and those 63 rows were removed from
+  `experiments/optimizations.csv` (2026-12-22; the file with them is
+  `experiments/optimizations-skipping-after-one-timeout.csv`). This only does those 63 runs,
+  in about an hour at most, not at the same time as E1. The numbers of graphs solved above
+  change with it:
+  `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.optimizations`
 - [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
   OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
   methods that didn't change since can stay.
@@ -355,7 +371,7 @@ files.
    vertices, and 8 with 40, which neither solves. No need to finish it. Without the rule: 247
    graphs solved instead of 249, none that the default doesn't solve, and 0.96x the time
    (0.85x with 30 vertices or more). The 2 graphs lost take 5 s and 8 s with the rule.
-4. [x] Run the cumulative variants of E2.
+4. [x] Run the cumulative variants of E2. [ ] Then the 63 runs that were skipped too early, before or after E1.
 5. Run E1, then the single graphs (code task 11), then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
    the same command.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --graphs-per-size 50 --memory-limit 6 --jobs 1`
