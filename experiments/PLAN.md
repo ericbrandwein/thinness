@@ -121,8 +121,12 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
    the thinness DP is 82 lines of Python with sets and dicts, so its times would mostly
    measure the language. More than 64 vertices is not needed, as the DP runs out of
    memory long before.
-8. [ ] Cumulative variants in `experiments/optimizations.py`: add the rules one at a time,
-   in the order of the article, for both problems.
+8. [x] Cumulative variants in `experiments/optimizations.py`: add the default rules one at
+   a time, in the order of the article (`ARTICLE_ORDER`), for both problems. The summary
+   has a table for them, from `none` to `default`. The last two steps and `none` were
+   already in `experiments/optimizations.csv`, so 6 configurations are new for thinness and
+   7 for proper thinness. The order in which rules are added changes how much each one
+   seems to contribute, so if the article's order changes, change `ARTICLE_ORDER` too.
 9. [x] OptiMathSat as another method in `experiments/comparison.py` (`optimathsat`, in
    `thinness/optimathsat.py`): the Z3 model as SMT-LIB 2 (`smtlib` in `thinness/z3.pyx`,
    from `Optimize.sexpr()`), solved by the `optimathsat` 1.7.3 binary (the latest, from
@@ -285,6 +289,9 @@ files.
   NEW_PART_ONLY_IF_NEEDED 1.06x, GREEDY_NEW_PART 1.05x, PART_DOMINANCE 1.04x,
   COMPONENTS 1.00x, none 40x (36 TO). The TO counts include the larger graphs skipped
   after a timeout, and those the default doesn't solve either.
+- [ ] E2, cumulative variants: the same command and file, which only runs the new
+  configurations. At least 45 minutes, at most 3.5 hours.
+  `systemd-inhibit --what=sleep:idle pipenv run python -m experiments.optimizations`
 - [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
   OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
   methods that didn't change since can stay.
@@ -298,6 +305,7 @@ files.
    each size from 10 to 50 vertices, about an hour. Not at the same time as the slowdown
    check.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=11G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --problems proper-thinness --methods branch-and-bound branch-and-bound-without-GREEDY_EXISTING_PART --families rome --rome-per-size 10 --rome-max-size 50 --memory-limit 1.5 --jobs 6 --output experiments/strong-greedy-placement.csv`
-4. Run E1, then the Rome graphs.
-5. Meanwhile, without running anything heavy next to them: cumulative variants (8), more
-   families (11), plots and tables (12). Then E5 (3 and 13).
+4. Run the cumulative variants of E2 (the command is above), alone too.
+5. Run E1, then the Rome graphs.
+6. Meanwhile, without running anything heavy next to them: more families (11), plots and
+   tables (12). Then E5 (3 and 13).

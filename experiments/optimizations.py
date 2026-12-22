@@ -5,8 +5,9 @@
     python -m experiments.optimizations --summary [--output FILE]
 
 Each graph is solved with the default optimizations, without each one of them,
-with each one that isn't a default, and without any optimization, and each run
-is written as a row of the output CSV file. A
+with each one that isn't a default, and without any optimization. It is also solved
+with the cumulative configurations, which add the default optimizations one at a
+time in the order of the article. Each run is written as a row of the output CSV file. A
 run that takes longer than the time limit is stopped. The graphs of each series
 grow in size, and once a configuration times out on a series, it isn't run on
 its larger graphs, which are recorded as skipped.
@@ -58,6 +59,18 @@ THINNESS = 'thinness'
 PROPER_THINNESS = 'proper-thinness'
 SOLVERS = {THINNESS: calculate_thinness, PROPER_THINNESS: calculate_proper_thinness}
 OPTIMIZATIONS = {THINNESS: thinness_optimizations, PROPER_THINNESS: proper_thinness_optimizations}
+
+# The order of the article, in which the cumulative configurations add the default optimizations.
+ARTICLE_ORDER = {
+    THINNESS: [
+        'SEEN_STATES', 'VERTEX_SEPARATION_BOUND', 'COMPONENTS', 'SYMMETRY', 'GREEDY_EXISTING_PART', 'PART_DOMINANCE',
+        'NEW_PART_ONLY_IF_NEEDED', 'VERTEX_DOMINANCE', 'NEW_PART_DOMINANCE', 'UNLOCKING',
+    ],
+    PROPER_THINNESS: [
+        'SEEN_STATES', 'THINNESS_LOWER_BOUND', 'HEURISTIC_UPPER_BOUND', 'COMPONENTS', 'SYMMETRY',
+        'GREEDY_EXISTING_PART', 'GREEDY_NEW_PART', 'PART_DOMINANCE', 'NEW_PART_ONLY_IF_NEEDED',
+    ],
+}
 
 DEFAULT = 'default'
 NONE = 'none'
@@ -187,6 +200,15 @@ def generate_cases(problem: str, families: list[str]) -> Iterator[Case]:
 
 
 def configurations(problem: str) -> list[tuple[str, int]]:
+    """Every configuration to run: those of `leave_one_out_configurations`, and the cumulative ones that aren't among them."""
+    leave_one_out = leave_one_out_configurations(problem)
+    names = {name for name, _ in leave_one_out}
+    return leave_one_out + [
+        (name, optimizations) for _, name, optimizations in cumulative_configurations(problem) if name not in names
+    ]
+
+
+def leave_one_out_configurations(problem: str) -> list[tuple[str, int]]:
     """The default optimizations, without each one of them, with each other one, and without any of them."""
     optimizations = OPTIMIZATIONS[problem]
     default = optimizations.DEFAULT_OPTIMIZATIONS
@@ -200,6 +222,25 @@ def configurations(problem: str) -> list[tuple[str, int]]:
         ]
         + [(NONE, optimizations.Optimization(0))]
     )
+
+
+def cumulative_configurations(problem: str) -> list[tuple[str, str, int]]:
+    """No optimizations, and then each default one added to the previous ones, in the order of the article.
+
+    Each one has a label for the summary, and the name of its configuration, which is the
+    one in `leave_one_out_configurations` with the same optimizations if there is one, so
+    that it isn't run twice.
+    """
+    optimizations = OPTIMIZATIONS[problem]
+    names = {int(flags): name for name, flags in leave_one_out_configurations(problem)}
+    current = optimizations.Optimization(0)
+    cumulative = [(NONE, NONE, current)]
+    for name in ARTICLE_ORDER[problem]:
+        optimization = optimizations.Optimization[name]
+        if optimizations.DEFAULT_OPTIMIZATIONS & optimization:
+            current |= optimization
+            cumulative.append((f'+ {name}', names.get(int(current), f'up to {name}'), current))
+    return cumulative
 
 
 def solve(problem: str, graph: Graph, optimizations: int, time_limit: float, max_seen_entries: int) -> dict:
@@ -325,20 +366,30 @@ def summarize(output: str):
         print(f'\n{problem}: {len(graph_keys)} graphs, {len(mismatches)} with different values')
         for key in mismatches:
             print(f'  different values: {key}')
-        print(f'\nTime, relative to the default optimizations, over the graphs that take at least {MIN_SECONDS_FOR_RATIOS}s:')
-        _print_ratios(problem, by_graph, graph_keys, _seconds, minimum=MIN_SECONDS_FOR_RATIOS)
-        print('\nNodes, relative to the default optimizations:')
-        _print_ratios(problem, by_graph, graph_keys, _nodes, minimum=0)
+        tables = {'': [(name, name) for name, _ in leave_one_out_configurations(problem)]}
+        cumulative = [(label, name) for label, name, _ in cumulative_configurations(problem)]
+        # Only once it has been run, even if only in part.
+        new_names = {name for _, name in cumulative} - {name for name, _ in tables['']}
+        if any(name in by_graph[key] for key in graph_keys for name in new_names):
+            tables['adding the optimizations one at a time, '] = cumulative
+        for title, names in tables.items():
+            print(
+                f'\nTime, {title}relative to the default optimizations, over the graphs that take '
+                f'at least {MIN_SECONDS_FOR_RATIOS}s:'
+            )
+            _print_ratios(names, by_graph, graph_keys, _seconds, minimum=MIN_SECONDS_FOR_RATIOS)
+            print(f'\nNodes, {title}relative to the default optimizations:')
+            _print_ratios(names, by_graph, graph_keys, _nodes, minimum=0)
 
 
 def _print_ratios(
-    problem: str,
+    names: list[tuple[str, str]],
     by_graph: dict,
     graph_keys: list,
     measure: Callable[[dict], float],
     minimum: float,
 ):
-    """A table with a row for each configuration and a column for each family.
+    """A table with a row for each configuration, given by its label and its name, and a column for each family.
 
     Each cell is the geometric mean of the ratios between the measure of the
     configuration and that of the default optimizations, over the graphs both solved
@@ -347,7 +398,7 @@ def _print_ratios(
     """
     families = sorted({key[1] for key in graph_keys})
     print('\t'.join(['configuration', *families, 'total']))
-    for name, _ in configurations(problem):
+    for label, name in names:
         cells = []
         for family in [*families, None]:
             ratios = []
@@ -368,7 +419,7 @@ def _print_ratios(
                     ratios.append(measure(row) / measure(default_row))
             mean = f'{math.exp(sum(map(math.log, ratios)) / len(ratios)):.2f}x' if ratios else '-'
             cells.append(mean + (f' ({not_solved} TO)' if not_solved else ''))
-        print('\t'.join([name, *cells]))
+        print('\t'.join([label, *cells]))
 
 
 def _seconds(row: dict) -> float:
