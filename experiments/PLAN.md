@@ -237,11 +237,26 @@ graphs solved.
 ## Experiments to run again
 No result so far is final: every experiment runs again on the final code, from fresh CSV
 files.
-- [ ] E2 (`experiments/optimizations.py`): the first run used the old thinness default,
+- [x] E2 (`experiments/optimizations.py`): the first run used the old thinness default,
   with `VERTEX_SEPARATION_BOUND`, and a seen-state table of 1 million states. It is kept in
   `experiments/optimizations-with-vertex-separation-default.csv` for the vertex separation
   numbers only. Run it again into a fresh `experiments/optimizations.csv`:
   `systemd-inhibit --what=sleep:idle pipenv run python -m experiments.optimizations`.
+  Done (2026-12-19, `experiments/optimizations.csv`, 16 million seen states, 60 s): the
+  same values in every configuration. Default timeouts: thinness 1 (Q6, n = 64), proper
+  thinness 5 (2 crowns, Q5, 2 cographs with 30 vertices). Against the first run, the
+  default of thinness solves 3 G(24, 0.8), Q5 (7.1 s, thinness 9) and the tree with 200
+  vertices (56 s), and takes 0.40x the time on the graphs both solve; proper thinness
+  solves the tree with 40 vertices and the cograph with 26, and takes 0.70x. Time without
+  each rule, thinness: SEEN_STATES 40x (40 TO), GREEDY_EXISTING_PART 2.1x (13 TO, 10x to
+  490x on cographs, crowns and complements of kK2), NEW_PART_DOMINANCE 1.8x,
+  VERTEX_DOMINANCE 1.4x, NEW_PART_ONLY_IF_NEEDED 1.3x, COMPONENTS 1.3x, SYMMETRY 1.2x,
+  UNLOCKING 1.01x, with PART_DOMINANCE 1.02x, with VERTEX_SEPARATION_BOUND 1.19x (8 TO),
+  none 70x (65 TO). Proper thinness: SEEN_STATES 21x (15 TO), HEURISTIC_UPPER_BOUND 3.0x
+  (10 TO), THINNESS_LOWER_BOUND 2.4x, GREEDY_EXISTING_PART 1.30x (7 TO; 56x on cographs,
+  0.78x to 0.89x on hypercubes, random, 3-regular and grids), SYMMETRY 1.17x,
+  NEW_PART_ONLY_IF_NEEDED 1.06x, GREEDY_NEW_PART 1.05x, PART_DOMINANCE 1.04x,
+  COMPONENTS 1.00x, none 40x (36 TO).
 - [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
   OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
   methods that didn't change since can stay.
