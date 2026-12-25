@@ -344,14 +344,16 @@ files.
   solved from no rules to all of them: thinness 56, 94 (seen states), 97, 100, 115 (Greedy
   Placement), 115, 120, 120, 120 of 121; proper thinness 64, 83 (seen states), 86, 93
   (heuristic upper bound), 93, 93, 95 (Strong Greedy Placement), 95, 95, 95 of 100.
-- [ ] E2, the runs skipped after a single timeout: 63 of the 224 skipped runs came after a size
+- [x] E2, the runs skipped after a single timeout: 63 of the 224 skipped runs came after a size
   where the configuration solved 2 of the 3 graphs, so the slower configurations seemed to
   solve fewer graphs than they do. The script now skips the larger sizes only after failing
   on at least half of the graphs of a size, and those 63 rows were removed from
   `experiments/optimizations.csv` (2026-12-22; the file with them is
   `experiments/optimizations-skipping-after-one-timeout.csv`). This only does those 63 runs,
-  in about an hour at most, not at the same time as E1. The numbers of graphs solved above
-  change with it:
+  in about an hour at most, not at the same time as E1. Done (2026-12-23), with the
+  same values in every configuration. Graphs solved one rule at a time, instead of the numbers
+  above: thinness 56, 94, 97, 100, 117, 117, 120, 120, 120 of 121; proper thinness 64, 84,
+  88, 94, 94, 94, 95, 95, 95, 95 of 100. The command was:
   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.optimizations`
 - [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
   OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
@@ -371,8 +373,11 @@ files.
    vertices, and 8 with 40, which neither solves. No need to finish it. Without the rule: 247
    graphs solved instead of 249, none that the default doesn't solve, and 0.96x the time
    (0.85x with 30 vertices or more). The 2 graphs lost take 5 s and 8 s with the rule.
-4. [x] Run the cumulative variants of E2. [ ] Then the 63 runs that were skipped too early, before or after E1.
-5. Run E1, then the single graphs (code task 11), then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
+4. [x] Run the cumulative variants of E2. [x] Then the 63 runs that were skipped too early.
+5. Before each session, turn off the kernel setting that kills large processes even with free
+   memory, which stopped E1 once (2026-12-24, with 9.4 GB free). It is back after a reboot:
+   `echo 0 | sudo tee /sys/kernel/mm/lru_gen/min_ttl_ms`.
+   Run E1, then the single graphs (code task 11), then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
    the same command.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --graphs-per-size 50 --memory-limit 6 --jobs 1`
 6. Run the bounds (13), E4 (15), and at the end the certificates (16).
