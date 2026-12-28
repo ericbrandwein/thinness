@@ -189,7 +189,7 @@ def random_graph_figures(rows: list[dict], time_limit: float) -> list[Figure]:
         ]
         figures.append(Figure(
             f'{problem}-time-by-size',
-            _method_plots(panels, methods, 'Vertices', (min(sizes) - 1, max(sizes) + 1), y_range, time_limit),
+            _method_plots(panels, methods, 'Vertices', (min(sizes) - 2, max(sizes) + 2), y_range, time_limit),
             f'Median time of each method for computing the {name} of random graphs $G(n, p)$, for each density $p$. '
             'A curve ends where the method solves at most half of the graphs. '
             f'The dashed line is the time limit of {time_limit:g} seconds.',
@@ -736,6 +736,9 @@ def _method_plots(
             options.append(f'xlabel={{{x_label}}}')
         else:
             options.append('xticklabels={}')
+        if x_label == 'Vertices':
+            # Without ticks at the ends, as their labels would touch the ones of the next plot.
+            options.append('xtick distance=10')
         plots = [_limit_line(*x_range, time_limit)]
         for method in methods:
             plots.append(_plot(method, points[method]))

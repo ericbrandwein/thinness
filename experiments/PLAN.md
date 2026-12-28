@@ -53,6 +53,15 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
   the states of the DPs and the nodes of the B&B next to the times, as they don't depend
   on the implementation.
 - Script: `python -m experiments.comparison`.
+- Done (2026-12-28): 51,750 rows in `experiments/comparison.csv`, without errors or different
+  values. Graphs solved, of 5,850 for thinness: B&B 4,609, DP 4,246, OptiMathSat 3,488, Z3
+  3,310, orders 1,401. Of 4,500 for proper thinness: B&B 3,512, OptiMathSat 3,021, Z3 2,880,
+  DP 2,144, orders 1,374.
+- The sizes stop too early for p = 0.1: the B&B solves 49 of 50 graphs with n = 40 for
+  thinness, and with n = 24 for proper thinness the B&B, OptiMathSat and Z3 solve 50, 47 and
+  43 of 50. In a probe with 9 graphs per size and 30 seconds, the B&B fails on more than half
+  with n = 44 for thinness, and with n = 28 for proper thinness, like OptiMathSat. To decide:
+  add the sizes 44 and 48 for thinness, and 26, 28, 30 and 32 for proper thinness.
 
 ### E2. Contribution of each rule (RR's BAB / BAB-G / BAB-GP / BAB-GPP)
 - `python -m experiments.optimizations` already runs, for both problems and on 8 families,
@@ -355,7 +364,7 @@ files.
   above: thinness 56, 94, 97, 100, 117, 117, 120, 120, 120 of 121; proper thinness 64, 84,
   88, 94, 94, 94, 95, 95, 95, 95 of 100. The command was:
   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.optimizations`
-- [ ] E1 and the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
+- [x] E1 (2026-12-28), [ ] the Rome graphs (`experiments/comparison.py`): after the Cython DPs (and
   OptiMathSat) are in, since adding a method or changing one invalidates its rows. Rows of
   methods that didn't change since can stay.
 - [ ] The Rome time estimate above was measured with `VERTEX_SEPARATION_BOUND` in the
@@ -377,7 +386,7 @@ files.
 5. Before each session, turn off the kernel setting that kills large processes even with free
    memory, which stopped E1 once (2026-12-24, with 9.4 GB free). It is back after a reboot:
    `echo 0 | sudo tee /sys/kernel/mm/lru_gen/min_ttl_ms`.
-   Run E1, then the single graphs (code task 11), then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
+   [x] Run E1, [ ] then the single graphs (code task 11), [ ] then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
    the same command.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --graphs-per-size 50 --memory-limit 6 --jobs 1`
 6. Run the bounds (13), E4 (15), and at the end the certificates (16).
