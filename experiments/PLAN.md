@@ -60,8 +60,10 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
 - The sizes stop too early for p = 0.1: the B&B solves 49 of 50 graphs with n = 40 for
   thinness, and with n = 24 for proper thinness the B&B, OptiMathSat and Z3 solve 50, 47 and
   43 of 50. In a probe with 9 graphs per size and 30 seconds, the B&B fails on more than half
-  with n = 44 for thinness, and with n = 28 for proper thinness, like OptiMathSat. To decide:
-  add the sizes 44 and 48 for thinness, and 26, 28, 30 and 32 for proper thinness.
+  with n = 44 for thinness, and with n = 28 for proper thinness, like OptiMathSat. So
+  we added the sizes 44 and 48 for thinness, and 26, 28, 30 and 32 for proper thinness.
+- [ ] Run the added sizes: the same command as E1 (see the order of work), about 5 hours. The
+  other densities are skipped.
 
 ### E2. Contribution of each rule (RR's BAB / BAB-G / BAB-GP / BAB-GPP)
 - `python -m experiments.optimizations` already runs, for both problems and on 8 families,

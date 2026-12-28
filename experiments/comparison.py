@@ -239,8 +239,8 @@ ROME = 'rome'
 FAMILIES = [RANDOM, ROME, *instances.FAMILIES]
 DENSITIES = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
 RANDOM_SIZES = {
-    THINNESS: [6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40],
-    PROPER_THINNESS: [6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+    THINNESS: [6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48],
+    PROPER_THINNESS: [6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32],
 }
 
 
