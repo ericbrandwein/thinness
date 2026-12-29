@@ -1,3 +1,6 @@
+import os
+import signal
+import time
 import unittest
 
 from cysignals.alarm import AlarmInterrupt
@@ -7,12 +10,17 @@ from z3 import Z3Exception
 from experiments.comparison import (
     BOUNDS,
     BRANCH_AND_BOUND,
+    ERROR,
     MEMORY,
     METHODS,
     PROPER_THINNESS,
+    RANDOM,
     THINNESS,
     TIMEOUT,
     VARIANTS,
+    Case,
+    Run,
+    execute,
     solve,
 )
 from proper_thinness.branch_and_bound import calculate_proper_thinness
@@ -70,6 +78,32 @@ class TestSolve(unittest.TestCase):
             raise Z3Exception(b'out of memory')
 
         self.assertEqual(solve(fail, graphs.PetersenGraph(), 10)['status'], MEMORY)
+
+
+class TestExecute(unittest.TestCase):
+    def test_crash_after_the_time_limit_is_a_timeout(self):
+        def crash_when_interrupted(graph, statistics):
+            try:
+                while True:
+                    time.sleep(0.01)
+            except AlarmInterrupt:
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        result = self._execute(crash_when_interrupted, 0.2)
+        self.assertEqual(result['status'], TIMEOUT)
+        self.assertIn('exited with code', result['error'])
+
+    def test_crash_before_the_time_limit_is_an_error(self):
+        result = self._execute(lambda graph, statistics: os.kill(os.getpid(), signal.SIGKILL), 60)
+        self.assertEqual(result['status'], ERROR)
+
+    @staticmethod
+    def _execute(solver, time_limit: float) -> dict:
+        case = Case(RANDOM, 0.5, 10, 0, graphs.PetersenGraph())
+        results = []
+        execute([Run(THINNESS, BRANCH_AND_BOUND, case, solver)], time_limit, 1, 1, lambda run, result: results.append(result))
+        [result] = results
+        return result
 
 
 class TestBounds(unittest.TestCase):

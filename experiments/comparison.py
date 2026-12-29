@@ -109,6 +109,8 @@ MEMORY = 'memory'
 SKIPPED = 'skipped'
 ERROR = 'error'
 DEFAULT_OUTPUT = 'experiments/comparison.csv'
+# The Rome graphs run with a lower memory limit, and a file can't mix memory limits.
+ROME_OUTPUT = 'experiments/rome.csv'
 DEFAULT_TIME_LIMIT = 60
 DEFAULT_MEMORY_LIMIT_GIB = 2
 DEFAULT_GRAPHS_PER_SIZE = 10
@@ -507,9 +509,9 @@ def execute(
                         result = running_process.connection.recv()
                     except EOFError:
                         running_process.process.join()
-                        result = {'status': ERROR, 'error': f'the process exited with code {running_process.process.exitcode}'}
+                        result = _result_of_crash(running_process, time_limit)
                 elif not running_process.process.is_alive():
-                    result = {'status': ERROR, 'error': f'the process exited with code {running_process.process.exitcode}'}
+                    result = _result_of_crash(running_process, time_limit)
                 elif time.perf_counter() - running_process.start > time_limit + KILL_GRACE_SECONDS:
                     peak_memory_mib = resident_memory_mib('VmHWM', running_process.process.pid) or 0
                     running_process.process.kill()
@@ -530,6 +532,19 @@ def execute(
             running_process.process.kill()
             running_process.process.join()
             running_process.connection.close()
+
+
+def _result_of_crash(running_process: _RunningProcess, time_limit: float) -> dict:
+    """The result of a run whose process exited without sending one, which is a timeout if its time was over.
+
+    The alarm can interrupt the vertex separation of Sage while it changes a Python set,
+    which can crash the process. The proper thinness heuristic uses it.
+    """
+    seconds = time.perf_counter() - running_process.start
+    error = f'the process exited with code {running_process.process.exitcode}'
+    if seconds >= time_limit:
+        return {'status': TIMEOUT, 'seconds': seconds, 'error': error}
+    return {'status': ERROR, 'error': error}
 
 
 def _skips_larger_graphs(family: str, method: str) -> bool:

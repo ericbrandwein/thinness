@@ -53,17 +53,15 @@ RR compares against an exact B&B from Sage, a MILP and a dynamic programming alg
   the states of the DPs and the nodes of the B&B next to the times, as they don't depend
   on the implementation.
 - Script: `python -m experiments.comparison`.
-- Done (2026-12-28): 51,750 rows in `experiments/comparison.csv`, without errors or different
-  values. Graphs solved, of 5,850 for thinness: B&B 4,609, DP 4,246, OptiMathSat 3,488, Z3
-  3,310, orders 1,401. Of 4,500 for proper thinness: B&B 3,512, OptiMathSat 3,021, Z3 2,880,
+- Done (2026-12-28): 65,250 rows in `experiments/comparison.csv`, without errors or different
+  values. Graphs solved, of 6,750 for thinness: B&B 4,630, DP 4,246, OptiMathSat 3,488, Z3
+  3,310, orders 1,401. Of 6,300 for proper thinness: B&B 3,613, OptiMathSat 3,105, Z3 2,923,
   DP 2,144, orders 1,374.
-- The sizes stop too early for p = 0.1: the B&B solves 49 of 50 graphs with n = 40 for
-  thinness, and with n = 24 for proper thinness the B&B, OptiMathSat and Z3 solve 50, 47 and
-  43 of 50. In a probe with 9 graphs per size and 30 seconds, the B&B fails on more than half
-  with n = 44 for thinness, and with n = 28 for proper thinness, like OptiMathSat. So
-  we added the sizes 44 and 48 for thinness, and 26, 28, 30 and 32 for proper thinness.
-- [ ] Run the added sizes: the same command as E1 (see the order of work), about 5 hours. The
-  other densities are skipped.
+- The first run stopped at n = 40 for thinness and n = 24 for proper thinness, where p = 0.1
+  was still easy, so we added 44 and 48, and 26 to 32. Now every method reaches its limit.
+- For the text: OptiMathSat catches up with the B&B for proper thinness on sparse graphs. With
+  p = 0.1 and n = 30 it solves 19 of 50 graphs and the B&B 17, and 4 of them only OptiMathSat
+  solves. On the ones with n >= 26 that both solve, the B&B is still 16x faster.
 
 ### E2. Contribution of each rule (RR's BAB / BAB-G / BAB-GP / BAB-GPP)
 - `python -m experiments.optimizations` already runs, for both problems and on 8 families,
@@ -255,7 +253,7 @@ graphs solved.
   larger sizes of that density, which count as not solved (changed 2026-12-22, before any
   run of E1: it used to skip them after a single timeout). E2 has the same rule now, see
   "Experiments to run again".
-- Rome graphs: 6 parallel jobs, one per physical core, not 12 (hyperthreads sharing a core
+- Rome graphs: 6 parallel jobs (5 since 2026-12-29, for the memory), at most one per physical core, not 12 (hyperthreads sharing a core
   slow down much more). What matters there is which graphs are solved and the shape of the
   log-scale time plots, and the runs are bimodal (solved in under 4 s or not in 600 s), so
   a parallel slowdown of 10% to 30% doesn't change which graphs are solved. The CSV also
@@ -321,6 +319,11 @@ graphs solved.
   more graphs, and 3 more cographs time out. To decide after running the proper thinness
   Rome sample without it.
 
+- The time limit can crash a run while it is in the vertex separation of Sage, which the
+  heuristic for proper thinness uses: Sage changes a Python set while signals can interrupt
+  it. It happened in 1 of 102 runs of a trial of the Rome graphs. The values are safe, as each
+  run has its own process and the crash comes after the time is over, so `comparison.py`
+  records it as a timeout, with the exit code in the column `error`.
 - The limit of 1.5 GiB per run also limits the table of seen states: in the Rome sample,
   most proper thinness timeouts stopped at 8,388,608 states (2^23) and not at 16 million, as
   there was no memory to double the table. If the final Rome run uses it, the article must
@@ -388,7 +391,11 @@ files.
 5. Before each session, turn off the kernel setting that kills large processes even with free
    memory, which stopped E1 once (2026-12-24, with 9.4 GB free). It is back after a reboot:
    `echo 0 | sudo tee /sys/kernel/mm/lru_gen/min_ttl_ms`.
-   [x] Run E1, [ ] then the single graphs (code task 11), [ ] then the Rome graphs. Nothing else heavy should run next to E1. It resumes with
+   [x] Run E1, [x] then the single graphs (code task 11, 2026-12-29), [ ] then the Rome graphs,
+   about two days, in their own file as their memory limit is lower. With 5 jobs and not 6, as the
+   sample of step 3 ran out of memory with 6:
+   `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --families rome --methods branch-and-bound --memory-limit 1.5 --jobs 5 --output experiments/rome.csv`
+   Nothing else heavy should run next to E1. It resumes with
    the same command.
    `systemd-inhibit --what=sleep:idle systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 pipenv run python -m experiments.comparison --graphs-per-size 50 --memory-limit 6 --jobs 1`
 6. Run the bounds (13), E4 (15), and at the end the certificates (16).

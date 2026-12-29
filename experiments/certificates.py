@@ -109,7 +109,7 @@ def summarize(output: str) -> int:
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--inputs', nargs='+', default=[optimizations.DEFAULT_OUTPUT, comparison.DEFAULT_OUTPUT])
+    parser.add_argument('--inputs', nargs='+', default=[optimizations.DEFAULT_OUTPUT, comparison.DEFAULT_OUTPUT, comparison.ROME_OUTPUT])
     parser.add_argument('--time-limit', type=float, default=DEFAULT_TIME_LIMIT)
     parser.add_argument('--memory-limit', type=float, default=comparison.DEFAULT_MEMORY_LIMIT_GIB, help='GiB that each run can allocate')
     parser.add_argument('--jobs', type=int, default=DEFAULT_JOBS)

@@ -436,7 +436,7 @@ def instance_figures(rows: list[dict], time_limit: float) -> list[Figure]:
             f'TO and MO are the runs that exceed the time limit of {time_limit:g} seconds and the memory limit, and the runs marked -- '
             'were not done, as the method did not solve a smaller graph of the family, or it only takes graphs with at most 64 '
             'vertices. The last columns are the times that Brito '
-            'reports for the same formulation, on another computer and with older versions of the solvers.',
+            'reports for the same formulation, on another computer and with older versions of the solvers, where TO is a run that did not finish.',
             is_table=True,
         ))
 
@@ -914,7 +914,7 @@ def write_figures(figures: list[Figure], output: str):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--comparison', default=comparison.DEFAULT_OUTPUT, help='the comparison of the methods, on every family but the Rome graphs')
-    parser.add_argument('--rome', default=comparison.DEFAULT_OUTPUT, help='the branch and bound on the Rome graphs')
+    parser.add_argument('--rome', default=comparison.ROME_OUTPUT, help='the branch and bound on the Rome graphs')
     parser.add_argument('--optimizations', default=optimizations.DEFAULT_OUTPUT)
     parser.add_argument('--seen-states', default=seen_states.DEFAULT_OUTPUT)
     parser.add_argument('--minimal-graphs', default=data.DATA_DIR, help='the directory of the lists of minimal graphs')
